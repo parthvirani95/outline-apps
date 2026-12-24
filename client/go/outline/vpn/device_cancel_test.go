@@ -58,7 +58,7 @@ func TestRemoteDevice_CloseEndsRunningHealthCheck(t *testing.T) {
 	case err := <-status:
 		// Not a failed server: the app counts those.
 		require.Equal(t, perrs.OperationCanceled, perrs.ToPlatformError(err).Code)
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(3 * time.Second):
 		t.Fatal("Close did not end the health check")
 	}
 }

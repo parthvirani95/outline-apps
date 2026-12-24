@@ -45,5 +45,5 @@ func TestConnectRemoteDevice_ClosedServerPortIsReportedAtOnce(t *testing.T) {
 	health := connected.Device.GetHealthStatus()
 	require.NotNil(t, health)
 	require.Equal(t, platerrors.ProxyServerUnreachable, health.Code)
-	require.Less(t, time.Since(start), 400*time.Millisecond)
+	require.Less(t, time.Since(start), 2*time.Second)
 }

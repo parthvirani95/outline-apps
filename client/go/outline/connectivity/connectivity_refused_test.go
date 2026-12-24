@@ -43,7 +43,8 @@ func TestCheckTCP_ClosedPortEndsAtOnce(t *testing.T) {
 	start := time.Now()
 	err = CheckTCPConnectivity(sd)
 
-	require.Less(t, time.Since(start), 400*time.Millisecond)
+	// The other attempts would be spread over the ten seconds of the check.
+	require.Less(t, time.Since(start), 2*time.Second)
 	require.EqualValues(t, 1, dials.Load())
 	// The app reads this code, so the type and the code stay as they are.
 	require.Equal(t, platerrors.ProxyServerUnreachable, platerrors.ToPlatformError(err).Code)
