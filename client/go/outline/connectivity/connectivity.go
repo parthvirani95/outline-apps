@@ -79,6 +79,11 @@ func CheckTCPConnectivityContext(ctx context.Context, sd transport.StreamDialer)
 	return checkTCPConnectivityWithHTTP(ctx, tcpTimeout, sd, testTCPURLs)
 }
 
+// CheckTCPConnectivityWithin is [CheckTCPConnectivity] with a time limit of the caller.
+func CheckTCPConnectivityWithin(timeout time.Duration, sd transport.StreamDialer) error {
+	return CheckTCPConnectivityWithHTTP(timeout, sd, testTCPURLs)
+}
+
 // CheckUDPConnectivity checks whether the given PacketListener can relay traffic.
 func CheckUDPConnectivity(pl transport.PacketListener) error {
 	resolverAddr := &net.UDPAddr{IP: net.ParseIP(testDNSServerIP), Port: testDNSServerPort}

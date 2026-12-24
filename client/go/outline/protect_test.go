@@ -14,7 +14,14 @@
 
 package outline
 
-import "testing"
+import (
+	"context"
+	"net"
+	"net/netip"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 type recordingProtector struct {
 	fds []int32
@@ -38,5 +45,44 @@ func TestProtectControlCallsProtector(t *testing.T) {
 	conn.Close()
 	if len(protector.fds) == 0 {
 		t.Fatal("protector was not called")
+	}
+}
+
+// Every kind of socket that a direct connection opens bypasses the VPN: TCP, connected UDP, and the UDP listener that
+// serves many destinations.
+func TestDirectUDPDialerIsProtected(t *testing.T) {
+	peer, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer peer.Close()
+	web, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer web.Close()
+	protector := &recordingProtector{}
+	SetSocketProtector(protector)
+	t.Cleanup(func() { SetSocketProtector(nil) })
+	tcpDialer, udpDialer, udpListener := newDirectDialers()
+
+	stream, err := tcpDialer.DialStream(context.Background(), web.Addr().String())
+	require.NoError(t, err)
+	defer stream.Close()
+	require.Len(t, protector.fds, 1, "TCP")
+
+	connected, err := udpDialer.DialPacket(context.Background(), peer.LocalAddr().String())
+	require.NoError(t, err)
+	defer connected.Close()
+	_, err = connected.Write([]byte("one"))
+	require.NoError(t, err)
+	require.Len(t, protector.fds, 2, "connected UDP")
+
+	listening, err := udpListener.ListenPacket(context.Background())
+	require.NoError(t, err)
+	defer listening.Close()
+	to := net.UDPAddrFromAddrPort(netip.MustParseAddrPort(peer.LocalAddr().String()))
+	_, err = listening.WriteTo([]byte("two"), to)
+	require.NoError(t, err)
+	require.Len(t, protector.fds, 3, "UDP listener")
+
+	for _, fd := range protector.fds {
+		require.Positive(t, fd)
 	}
 }

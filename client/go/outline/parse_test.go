@@ -619,3 +619,18 @@ func Test_Demonstrate_ValueToNode_IsBroken(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "SECRET/!@#", string(stringNode.Value))
 }
+
+// Java and Swift read exactly these keys (TransportConfigNormalizer of the app). Only add keys, never rename one.
+func TestParseResultKeysForTheApp(t *testing.T) {
+	result := doParseTunnelConfig("ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTRUNSRVQ@example.com:4321/")
+	require.Nil(t, result.Error)
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(result.Value), &parsed))
+	for _, key := range []string{"client", "firstHop"} {
+		value, isText := parsed[key].(string)
+		require.True(t, isText, key)
+		require.NotEmpty(t, value, key)
+	}
+	require.Equal(t, "tunneled", parsed["connectionType"])
+	require.Len(t, parsed, 3)
+}

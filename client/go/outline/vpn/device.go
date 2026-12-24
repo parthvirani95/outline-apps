@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"localhost/client/go/outline/connectivity"
 	"localhost/client/go/outline/internal/redact"
@@ -98,6 +99,16 @@ func (d *RemoteDevice) GetHealthStatus() error {
 	d.tcpMu.Lock()
 	defer d.tcpMu.Unlock()
 	return d.tcpErr
+}
+
+// CheckServer asks the server again, through the dialer of this device, and blocks until it answers or timeout is over.
+// It leaves the result of [RemoteDevice.GetHealthStatus] alone. An error means "no answer in this time": the phone may
+// be offline or slow just as well as the server dead.
+func (d *RemoteDevice) CheckServer(timeout time.Duration) error {
+	if d.sd == nil {
+		return errors.New("the device has no StreamDialer")
+	}
+	return connectivity.CheckTCPConnectivityWithin(timeout, d.sd)
 }
 
 func (d *RemoteDevice) checkTCPHealthAndUpdate(ctx context.Context) {

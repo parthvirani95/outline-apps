@@ -87,6 +87,33 @@ func (d *RemoteDevice) GetHealthStatus() *perrs.PlatformError {
 	return perrs.ToPlatformError(d.rd.GetHealthStatus())
 }
 
+// Limits of [RemoteDevice.CheckServer]. Under 3 s the spare test pages would all start at the same moment.
+const (
+	minCheckServerTimeout = 3 * time.Second
+	maxCheckServerTimeout = 10 * time.Second
+)
+
+func checkServerTimeout(timeoutMs int64) time.Duration {
+	// In milliseconds first: a huge number would overflow a Duration.
+	return time.Duration(min(max(timeoutMs, minCheckServerTimeout.Milliseconds()), maxCheckServerTimeout.Milliseconds())) * time.Millisecond
+}
+
+// CheckServer asks the server again, while the tunnel runs. nil: it answered. timeoutMs is held between 3 000 and 10 000.
+//
+// It BLOCKS until then: never call it on a main thread or under a lock. An error means that no answer came back in this
+// time; the phone may be offline or slow just as well as the server dead. A Close meanwhile neither waits for the call
+// nor ends it: drop the answer then. A caller with a timer adds a random part to its interval.
+func (d *RemoteDevice) CheckServer(timeoutMs int64) *perrs.PlatformError {
+	// mu is released before the dial: held during the check, it would make Close wait.
+	d.mu.Lock()
+	closed, rd := d.closed, d.rd
+	d.mu.Unlock()
+	if closed || rd == nil {
+		return errRemoteDeviceClosed()
+	}
+	return perrs.ToPlatformError(rd.CheckServer(checkServerTimeout(timeoutMs)))
+}
+
 func (d *RemoteDevice) Write(p []byte) (int, error) {
 	return d.rd.Write(p)
 }
