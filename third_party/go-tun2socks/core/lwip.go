@@ -152,8 +152,16 @@ func (s *lwipStack) Close() error {
 }
 
 func (s *lwipStack) close() {
-	// Stop firing timer events.
+	// Stop firing timer events. Write refuses packets from here on.
 	s.cancel()
+
+	// PATCH (N-2): a segment may be waiting in tcpConn.Receive, with lwipMutex held, for a handler that reads no more
+	// because the server behind it is dead. Wake it before asking for the lock. Every conn that can wait there is in the
+	// map: it was stored at its SYN, and new packets are refused.
+	tcpConns.Range(func(_, c interface{}) bool {
+		c.(*tcpConn).sndPipeReader.Close()
+		return true
+	})
 
 	// Hold lwipMutex for the whole teardown. The timer goroutine above may
 	// still be inside sys_check_timeouts when cancel() runs, and packets

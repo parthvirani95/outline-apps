@@ -48,6 +48,13 @@ test the patch itself), with `-race`, macOS arm64:
 |---|---|---|---|---|---|
 | Result | killed by the OS | SIGBUS | SIGBUS | SIGBUS | SIGBUS |
 
+## Why: defect N-2
+
+Found by reading (24 December 2026), in v1.16.11 and v1.17.0 alike. An upload runs and the server dies: the relay hangs in its write to the
+server (no write deadline, no keep-alive), reads no more from the app, and the next segment waits in `tcpConn.Receive` with `lwipMutex` held.
+`lwipStack.Close` asked for the same lock, so Disconnect hung until the system gave the socket up. `Close` now closes the read side of every
+connection first, before it takes the lock (`PATCH (N-2)` in `core/lwip.go`). Test: `TestStackCloseWhileAnUploadIsStuck`.
+
 ## Changes
 
 1. `core/lwip.go`
@@ -101,8 +108,9 @@ Lock order is always `lwipMutex` → `udpConn.Mutex` (`WriteFrom`, `Close`, `udp
 takes `udpConn.Mutex` and then `lwipMutex`. `tcpConn.Abort` takes `lwipMutex`, so `close` uses the official `abortLocked`.
 
 Read again for v1.17.0 and outline-sdk v0.1.1 on 24 December 2026: `device.go`, `tcp.go` and `udp_relay.go` of `lwip2transport` differ from
-v0.1.0-rc1 only in the import path; `packetrelay` lost `SetWriteIdleTimeout` (nobody here calls it). Known and not new: `tcpConn.Receive` writes
-into a pipe under `lwipMutex`, so a handler that does not read holds the lock; the official code has always worked this way.
+v0.1.0-rc1 only in the import path; `packetrelay` lost `SetWriteIdleTimeout` (nobody here calls it). `tcpConn.Receive` writes
+into a pipe under `lwipMutex`, so a handler that does not read holds the lock; the official code has always worked this way. `Close` no longer
+waits for it (N-2, below). While the stack is open one stuck upload still stops all traffic of the stack: not repaired here.
 
 Rule for future callers: never call `UDPConn.WriteFrom` (or any locking function in this package)
 from a `UDPConnHandler`/`TCPConnHandler` callback or from the output function. Those run under
