@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.getoutline.org/sdk/network/packetrelay"
 	"golang.getoutline.org/sdk/transport"
+
+	perrs "localhost/client/go/outline/platerrors"
 )
 
 type noRelay struct{}
@@ -54,7 +56,8 @@ func TestRemoteDevice_CloseEndsRunningHealthCheck(t *testing.T) {
 	require.NoError(t, dev.Close())
 	select {
 	case err := <-status:
-		require.ErrorIs(t, err, context.Canceled)
+		// Not a failed server: the app counts those.
+		require.Equal(t, perrs.OperationCanceled, perrs.ToPlatformError(err).Code)
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("Close did not end the health check")
 	}

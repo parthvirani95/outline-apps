@@ -114,6 +114,10 @@ func (d *RemoteDevice) CheckServer(timeout time.Duration) error {
 func (d *RemoteDevice) checkTCPHealthAndUpdate(ctx context.Context) {
 	slog.Debug("remote device is checking TCP health status...")
 	err := connectivity.CheckTCPConnectivityContext(ctx, d.sd)
+	if ctx.Err() != nil && err != nil {
+		// Closed meanwhile: that says nothing about the server.
+		err = errCancelled(ctx.Err())
+	}
 
 	d.tcpMu.Lock()
 	defer d.tcpMu.Unlock()
