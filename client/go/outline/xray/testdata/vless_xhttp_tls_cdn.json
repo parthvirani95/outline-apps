@@ -1,0 +1,35 @@
+{
+  "protocol": "vless",
+  "settings": {
+    "vnext": [
+      {
+        "address": "example.com",
+        "port": 443,
+        "users": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "encryption": "none"
+          }
+        ]
+      }
+    ]
+  },
+  "streamSettings": {
+    "network": "xhttp",
+    "xhttpSettings": {
+      "path": "/p",
+      "mode": "packet-up",
+      "host": "example.com"
+    },
+    "security": "tls",
+    "tlsSettings": {
+      "serverName": "example.com",
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "fingerprint": "chrome"
+    }
+  },
+  "tag": "proxy"
+}

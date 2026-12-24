@@ -55,6 +55,15 @@ func currentProtector() SocketProtector {
 	return socketProtector
 }
 
+// ProtectFD marks fd with the installed [SocketProtector] and reports whether it worked.
+// Without a protector (iPhone, tests) there is nothing to do and it returns true.
+//
+// The xray package calls it for every socket the core dials.
+func ProtectFD(fd int) bool {
+	protector := currentProtector()
+	return protector == nil || protector.Protect(int32(fd))
+}
+
 func newDirectDialers() (transport.StreamDialer, transport.PacketDialer) {
 	if currentProtector() == nil {
 		return &transport.TCPDialer{Dialer: net.Dialer{KeepAlive: -1}}, &transport.UDPDialer{}

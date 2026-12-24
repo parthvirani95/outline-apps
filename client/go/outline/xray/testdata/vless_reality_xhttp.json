@@ -1,0 +1,32 @@
+{
+  "protocol": "vless",
+  "settings": {
+    "vnext": [
+      {
+        "address": "192.0.2.1",
+        "port": 443,
+        "users": [
+          {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "encryption": "none"
+          }
+        ]
+      }
+    ]
+  },
+  "streamSettings": {
+    "network": "xhttp",
+    "xhttpSettings": {
+      "path": "/p",
+      "mode": "auto"
+    },
+    "security": "reality",
+    "realitySettings": {
+      "serverName": "example.com",
+      "fingerprint": "chrome",
+      "password": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "shortId": ""
+    }
+  },
+  "tag": "proxy"
+}
