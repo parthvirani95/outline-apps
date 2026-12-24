@@ -68,7 +68,8 @@ type ProbeResult struct {
 // ProbeRunning opens a TCP connection to 1.1.1.1:443 through the running core's own routing (not through
 // the tunnel), finishes a TLS handshake and closes it. After 1 s without an answer, or at once when it
 // failed, it asks 9.9.9.9:443 beside it: the first good handshake wins. When none is good within
-// timeoutMs, Kind is that of the first address.
+// timeoutMs, Kind is that of the first address. A certificate that is only outside its dates is good too:
+// then the date of the phone is wrong.
 //
 // Calls may overlap, none waits for another, for Start or for Stop.
 func ProbeRunning(timeoutMs int) *ProbeResult {
@@ -145,9 +146,10 @@ func handshake(ctx context.Context, server *core.Instance, target xnet.Destinati
 		return probeInternal // the core has no dispatcher; a failed dial shows in the handshake
 	}
 	defer conn.Close()
-	err = tls.Client(conn, &tls.Config{ServerName: target.Address.String(), RootCAs: roots}).HandshakeContext(ctx)
+	name := target.Address.String()
+	err = tls.Client(conn, &tls.Config{ServerName: name, RootCAs: roots}).HandshakeContext(ctx)
 	switch {
-	case err == nil:
+	case err == nil, onlyOutsideItsDates(err, name, roots):
 		return ""
 	// The end of ctx closes the connection, so ask it before the error.
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -159,6 +161,29 @@ func handshake(ctx context.Context, server *core.Instance, target xnet.Destinati
 	default:
 		return probeTLS
 	}
+}
+
+// onlyOutsideItsDates says whether the certificate is good but for its dates. Then the date of the phone is
+// wrong, and the server has answered: without this a healthy VPN would count as dead on such a phone.
+func onlyOutsideItsDates(err error, name string, roots *x509.CertPool) bool {
+	var invalid x509.CertificateInvalidError
+	var refused *tls.CertificateVerificationError
+	if !errors.As(err, &invalid) || invalid.Reason != x509.Expired || !errors.As(err, &refused) {
+		return false
+	}
+	// The dates are checked before the name and the root, so ask again for a moment inside them.
+	leaf := refused.UnverifiedCertificates[0]
+	options := x509.VerifyOptions{
+		DNSName:       name,
+		Roots:         roots,
+		Intermediates: x509.NewCertPool(),
+		CurrentTime:   leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) / 2),
+	}
+	for _, c := range refused.UnverifiedCertificates[1:] {
+		options.Intermediates.AddCert(c)
+	}
+	_, err = leaf.Verify(options)
+	return err == nil
 }
 
 // probes knows the running core and the running probes. It has a lock of its own, because mu is held

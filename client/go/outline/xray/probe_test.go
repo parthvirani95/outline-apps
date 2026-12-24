@@ -35,6 +35,12 @@ import (
 // certificate makes a self-signed one for the test server and the two real addresses, and its root pool.
 func certificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
+	return certificateFrom(t, time.Now().Add(-time.Hour))
+}
+
+// certificateFrom makes one that is good for two hours from begin on.
+func certificateFrom(t *testing.T, begin time.Time) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +48,8 @@ func certificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "probe test"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotBefore:             begin,
+		NotAfter:              begin.Add(2 * time.Hour),
 		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv4(1, 1, 1, 1), net.IPv4(9, 9, 9, 9)},
 		IsCA:                  true,
 		BasicConstraintsValid: true,
@@ -179,6 +185,33 @@ func TestProbeKinds(t *testing.T) {
 				t.Fatalf("Message = %q", result.Message)
 			}
 		})
+	}
+}
+
+func TestProbeOnAPhoneWithAWrongDate(t *testing.T) {
+	startDirect(t)
+	_, otherRoots := certificate(t)
+	for name, begin := range map[string]time.Time{
+		"the phone is ahead":  time.Now().AddDate(-1, 0, 0),
+		"the phone is behind": time.Now().AddDate(1, 0, 0),
+	} {
+		cert, roots := certificateFrom(t, begin)
+		if r := probeRunning(3000, pair(good(t, cert), refusing(t)), roots); r.Kind != "" {
+			t.Errorf("%s: Kind = %q, but the server has answered", name, r.Kind)
+		}
+		if r := probeRunning(3000, pair(good(t, cert), refusing(t)), otherRoots); r.Kind != "tls" {
+			t.Errorf("%s, a certificate nobody knows: Kind = %q", name, r.Kind)
+		}
+	}
+	// Known and outside its dates, but for another address.
+	cert, roots := certificateFrom(t, time.Now().AddDate(-1, 0, 0))
+	leaf, _ := x509.ParseCertificate(cert.Certificate[0])
+	err := &tls.CertificateVerificationError{
+		UnverifiedCertificates: []*x509.Certificate{leaf},
+		Err:                    x509.CertificateInvalidError{Cert: leaf, Reason: x509.Expired},
+	}
+	if !onlyOutsideItsDates(err, "1.1.1.1", roots) || onlyOutsideItsDates(err, "192.0.2.1", roots) {
+		t.Error("the name must still be checked")
 	}
 }
 

@@ -134,3 +134,6 @@ tool (
 // Patched copy of go-tun2socks v1.17.0 (lwIP UDP use-after-free fix, defect N-1).
 // See third_party/go-tun2socks/PATCHES.md.
 replace github.com/OutlineFoundation/go-tun2socks => ./third_party/go-tun2socks
+
+// Our own code in place of an LGPL module: see the package comment.
+replace github.com/juju/ratelimit => ./third_party/ratelimit

@@ -105,6 +105,7 @@ func startCore(configJSON string) error {
 // Stop ends the running probes and the core, and returns when the core no longer reads the tunnel
 // handle. If that takes too long it returns an error, and Start is refused until the old run has ended.
 // Safe to call when the core is not running.
+// It waits for a running Start first, so none of Start, Stop and Stats belongs on the main thread.
 func Stop() *platerrors.PlatformError {
 	mu.Lock()
 	server := instance
@@ -135,6 +136,8 @@ type closing struct {
 // closeCore ends a run in the background, so that a stuck one cannot hold its caller for ever.
 // The core's Close waits until a running read of the tunnel has left it. It leaves the connections to the
 // servers open: one that is stuck in a write would stay for minutes, so they are ended here.
+// A dial that was on its way can still finish after that. It cannot take packets of the tunnel, and the next
+// Stop or NetworkChanged ends it.
 func closeCore(server *core.Instance) *closing {
 	c := &closing{done: make(chan struct{})}
 	go func() {
@@ -161,6 +164,7 @@ func (c *closing) wait() error {
 }
 
 // Stats returns the bytes since Start, zeros when the core is not running or counts nothing.
+// It waits while a Start runs: do not call it from a thread that must not wait.
 func Stats() *StatsResult {
 	mu.Lock()
 	defer mu.Unlock()
