@@ -101,9 +101,6 @@ tasks:
       TARGET_DIR: "{{.OUT_DIR}}/android"
       # Library floor. The Flutter app and the Cordova client may set a higher minSdk.
       ANDROID_API: 26
-    env:
-      # Bug workaround as per https://github.com/golang/go/issues/71827#issuecomment-2669425491
-      GODEBUG: gotypesalias=0
     dotenv:
       - '{{.OUT_DIR}}/android/.env'
     cmds:
@@ -113,7 +110,9 @@ tasks:
       # -ldflags -extldflags forces 16KB ELF segment alignment on the native
       # libraries, for the Play Store 16KB page-size requirement (NDK r28 already
       # defaults to this, so the flag is belt-and-braces).
-      - "{{.GOMOBILE_BIND_CMD}} -ldflags='-extldflags=-Wl,-z,max-page-size=16384' -target=android -androidapi '{{.ANDROID_API}}' -o '{{.TARGET_DIR}}/tun2socks.aar' '{{.TASKFILE_DIR}}/outline/platerrors' '{{.TASKFILE_DIR}}/outline/tun2socks' '{{.TASKFILE_DIR}}/outline'"
+      # -checklinkname=0: github.com/wlynxg/anet (through Xray-core) links to a private name of package net on
+      # Android; libXray builds with the same flag.
+      - "{{.GOMOBILE_BIND_CMD}} -ldflags='-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384' -target=android/arm,android/arm64,android/amd64 -androidapi '{{.ANDROID_API}}' -o '{{.TARGET_DIR}}/tun2socks.aar' '{{.TASKFILE_DIR}}/outline/platerrors' '{{.TASKFILE_DIR}}/outline/tun2socks' '{{.TASKFILE_DIR}}/outline/xray' '{{.TASKFILE_DIR}}/outline'"
       - echo $'<?xml version="1.0" encoding="UTF-8"?>\n<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>org.getoutline.client</groupId>\n  <artifactId>tun2socks</artifactId>\n  <packaging>aar</packaging>\n</project>' > "{{.TARGET_DIR}}/tun2socks.pom"
     deps: ["gomobile", ":client:android:configure"]
 

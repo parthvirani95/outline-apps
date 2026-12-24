@@ -86,3 +86,30 @@ func TestDirectUDPDialerIsProtected(t *testing.T) {
 		require.Positive(t, fd)
 	}
 }
+
+type refusingProtector struct{}
+
+func (refusingProtector) Protect(int32) bool { return false }
+
+func TestProtectFD(t *testing.T) {
+	t.Cleanup(func() { SetSocketProtector(nil) })
+
+	SetSocketProtector(nil)
+	if !ProtectFD(7) {
+		t.Fatal("without a protector ProtectFD must return true")
+	}
+
+	protector := &recordingProtector{}
+	SetSocketProtector(protector)
+	if !ProtectFD(7) {
+		t.Fatal("ProtectFD must return what the protector says")
+	}
+	if len(protector.fds) != 1 || protector.fds[0] != 7 {
+		t.Fatalf("protector saw %v, want [7]", protector.fds)
+	}
+
+	SetSocketProtector(refusingProtector{})
+	if ProtectFD(7) {
+		t.Fatal("a refusal of the protector must come through")
+	}
+}

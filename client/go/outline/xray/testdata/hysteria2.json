@@ -1,0 +1,34 @@
+{
+  "protocol": "hysteria",
+  "settings": {
+    "version": 2,
+    "address": "192.0.2.1",
+    "port": 443
+  },
+  "streamSettings": {
+    "network": "hysteria",
+    "hysteriaSettings": {
+      "version": 2,
+      "auth": "placeholder"
+    },
+    "security": "tls",
+    "tlsSettings": {
+      "serverName": "example.com",
+      "alpn": [
+        "h3"
+      ],
+      "pinnedPeerCertSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "finalmask": {
+      "udp": [
+        {
+          "type": "salamander",
+          "settings": {
+            "password": "placeholder"
+          }
+        }
+      ]
+    }
+  },
+  "tag": "proxy"
+}
