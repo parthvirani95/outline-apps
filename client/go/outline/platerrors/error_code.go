@@ -28,12 +28,14 @@ type ErrorCode = string
 // Common error codes - general
 //////////
 
+// The constants have the type string, not its alias ErrorCode: gobind leaves out constants of an
+// alias type since Go 1.27 removed GODEBUG gotypesalias=0, and the app reads them in Java and Swift.
 const (
 	// InternalError represents a general internal service error.
-	InternalError ErrorCode = "ERR_INTERNAL_ERROR"
+	InternalError string = "ERR_INTERNAL_ERROR"
 
 	// OperationCanceled means that user canceled the long running operation.
-	OperationCanceled ErrorCode = "ERR_OPERATION_CANCELED_BY_USER"
+	OperationCanceled string = "ERR_OPERATION_CANCELED_BY_USER"
 )
 
 //////////
@@ -42,7 +44,7 @@ const (
 
 const (
 	// ResolveIPFailed means that we failed to resolve the IP address of a hostname.
-	ResolveIPFailed ErrorCode = "ERR_RESOLVE_IP_FAILURE"
+	ResolveIPFailed string = "ERR_RESOLVE_IP_FAILURE"
 )
 
 //////////
@@ -51,20 +53,20 @@ const (
 
 const (
 	// SetupTrafficHandlerFailed means we failed to setup the traffic handler for a protocol.
-	SetupTrafficHandlerFailed ErrorCode = "ERR_TRAFFIC_HANDLER_SETUP_FAILURE"
+	SetupTrafficHandlerFailed string = "ERR_TRAFFIC_HANDLER_SETUP_FAILURE"
 
 	// VPNPermissionNotGranted means user did not grant us the required permission to setup VPN.
-	VPNPermissionNotGranted ErrorCode = "ERR_VPN_PERMISSION_NOT_GRANTED"
+	VPNPermissionNotGranted string = "ERR_VPN_PERMISSION_NOT_GRANTED"
 
 	// SetupSystemVPNFailed means we failed to configure the system VPN to route to us.
-	SetupSystemVPNFailed ErrorCode = "ERR_SYSTEM_VPN_SETUP_FAILURE"
+	SetupSystemVPNFailed string = "ERR_SYSTEM_VPN_SETUP_FAILURE"
 
 	// DisconnectSystemVPNFailed means we failed to remove the system VPN.
 	// This typically indicates that a reboot is needed.
-	DisconnectSystemVPNFailed ErrorCode = "ERR_SYSTEM_VPN_DISCONNECT_FAILURE"
+	DisconnectSystemVPNFailed string = "ERR_SYSTEM_VPN_DISCONNECT_FAILURE"
 
 	// DataTransmissionFailed means we failed to copy data from one device to another.
-	DataTransmissionFailed ErrorCode = "ERR_DATA_TRANSMISSION_FAILURE"
+	DataTransmissionFailed string = "ERR_DATA_TRANSMISSION_FAILURE"
 )
 
 //////////
@@ -73,20 +75,20 @@ const (
 
 const (
 	// ProxyServerUnreachable means we failed to establish a connection to a remote server.
-	ProxyServerUnreachable ErrorCode = "ERR_PROXY_SERVER_UNREACHABLE"
+	ProxyServerUnreachable string = "ERR_PROXY_SERVER_UNREACHABLE"
 
 	// ProxyServerWriteFailed means we failed to write data to a remote server.
-	ProxyServerWriteFailed ErrorCode = "ERR_PROXY_SERVER_WRITE_FAILURE"
+	ProxyServerWriteFailed string = "ERR_PROXY_SERVER_WRITE_FAILURE"
 
 	// ProxyServerReadFailed means we failed to read data from a remote server.
-	ProxyServerReadFailed ErrorCode = "ERR_PROXY_SERVER_READ_FAILURE"
+	ProxyServerReadFailed string = "ERR_PROXY_SERVER_READ_FAILURE"
 
 	// Unauthenticated indicates that the client failed to communicate with a remote server
 	// due to the lack of valid authentication credentials.
-	Unauthenticated ErrorCode = "ERR_CLIENT_UNAUTHENTICATED"
+	Unauthenticated string = "ERR_CLIENT_UNAUTHENTICATED"
 
 	// ProxyServerUDPUnsupported means the remote proxy doesn't support relaying UDP traffic.
-	ProxyServerUDPUnsupported ErrorCode = "ERR_PROXY_SERVER_UDP_NOT_SUPPORTED"
+	ProxyServerUDPUnsupported string = "ERR_PROXY_SERVER_UDP_NOT_SUPPORTED"
 )
 
 //////////
@@ -95,11 +97,11 @@ const (
 
 const (
 	// FetchConfigFailed means we failed to fetch a config from a remote location.
-	FetchConfigFailed ErrorCode = "ERR_FETCH_CONFIG_FAILURE"
+	FetchConfigFailed string = "ERR_FETCH_CONFIG_FAILURE"
 
 	// ProviderError indicates an error returned by the provider in the Dynamic Config.
-	ProviderError ErrorCode = "ERR_PROVIDER"
+	ProviderError string = "ERR_PROVIDER"
 
 	// InvalidConfig indicates an invalid config to connect to a remote server.
-	InvalidConfig ErrorCode = "ERR_INVALID_CONFIG"
+	InvalidConfig string = "ERR_INVALID_CONFIG"
 )
