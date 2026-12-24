@@ -45,6 +45,9 @@ type RemoteDevice struct {
 
 	closeOnce sync.Once
 	closeErr  *perrs.PlatformError
+
+	// traffic is set by newRemoteDevice; nil in a device that a test builds by hand.
+	traffic *trafficCounter
 }
 
 // relayStopTimeout bounds how long Close waits for the relay goroutines.
@@ -77,10 +80,7 @@ func ConnectRemoteDevice(client *outline.Client) (res *ConnectRemoteDeviceResult
 	if err != nil {
 		return &ConnectRemoteDeviceResult{Error: perrs.ToPlatformError(err)}
 	}
-	return &ConnectRemoteDeviceResult{Device: &RemoteDevice{
-		rd:     rd,
-		client: client,
-	}}
+	return &ConnectRemoteDeviceResult{Device: newRemoteDevice(rd, client)}
 }
 
 func (d *RemoteDevice) GetHealthStatus() *perrs.PlatformError {
