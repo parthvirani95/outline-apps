@@ -113,8 +113,8 @@ func (c *ClientConfig) new(keyID string, providerClientConfigText string) (*Clie
 	// Make a copy of the config so we can change it.
 	clientConfig := *c
 	if clientConfig.TransportParser == nil {
-		tcpDialer, udpDialer := newDirectDialers()
-		clientConfig.TransportParser = configregistry.NewDefaultTransportProvider(tcpDialer, udpDialer)
+		tcpDialer, udpDialer, udpListener := newDirectDialers()
+		clientConfig.TransportParser = configregistry.NewDefaultTransportProvider(tcpDialer, udpDialer, udpListener)
 	}
 	if clientConfig.DataDir == "" {
 		if runtime.GOOS != "android" && runtime.GOOS != "ios" {
@@ -158,9 +158,11 @@ func (c *ClientConfig) new(keyID string, providerClientConfigText string) (*Clie
 	// TODO: figure out a better way to handle parse calls.
 	if providerClientConfig.Reporter != nil {
 		// TODO(fortuna): encapsulate service storage.
+		// Use the DataDir defaulted above: Electron doesn't set one, and handleEraseServiceStorage
+		// uses the same default to remove this storage.
 		cookieFilename := ""
-		if c.DataDir != "" {
-			serviceDir := path.Join(c.DataDir, "services", keyID)
+		if clientConfig.DataDir != "" {
+			serviceDir := path.Join(clientConfig.DataDir, "services", keyID)
 			cookieFilename = path.Join(serviceDir, "cookies.json")
 		}
 		reporter, err := NewReporterParser(cookieFilename, client).Parse(context.Background(), providerClientConfig.Reporter)

@@ -55,12 +55,16 @@ func currentProtector() SocketProtector {
 	return socketProtector
 }
 
-func newDirectDialers() (transport.StreamDialer, transport.PacketDialer) {
+// newDirectDialers returns what a direct connection uses: TCP, connected UDP and the UDP listener (one socket for many
+// destinations). With a protector installed, every socket of all three bypasses the VPN.
+func newDirectDialers() (transport.StreamDialer, transport.PacketDialer, transport.PacketListener) {
 	if currentProtector() == nil {
-		return &transport.TCPDialer{Dialer: net.Dialer{KeepAlive: -1}}, &transport.UDPDialer{}
+		return &transport.TCPDialer{Dialer: net.Dialer{KeepAlive: -1}}, &transport.UDPDialer{}, &transport.UDPListener{}
 	}
 	dialer := protectedNetDialer()
-	return &transport.TCPDialer{Dialer: dialer}, &transport.UDPDialer{Dialer: dialer}
+	return &transport.TCPDialer{Dialer: dialer},
+		&transport.UDPDialer{Dialer: dialer},
+		&transport.UDPListener{ListenConfig: net.ListenConfig{Control: protectControl}}
 }
 
 func protectedNetDialer() net.Dialer {

@@ -27,6 +27,7 @@ export class RootNavigation extends LitElement {
   @property({type: String}) align: 'left' | 'right';
   @property({type: String}) dataCollectionPageUrl: string;
   @property({type: Boolean}) showAppearanceView: boolean = false;
+  @property({type: String}) donateUrl: string = '';
 
   static styles = css`
     :host {
@@ -66,6 +67,7 @@ export class RootNavigation extends LitElement {
       will-change: transform;
       visibility: hidden;
       box-shadow: 2px 0 8px rgba(0, 0, 0, 0.2);
+      overflow-y: auto;
     }
 
     md-list {
@@ -104,6 +106,10 @@ export class RootNavigation extends LitElement {
       align-items: center;
       justify-content: center;
       height: 124px;
+      /* Like root-header: where the WebView extends under the status/title
+       * bar (iOS with viewport-fit=cover, Mac Catalyst), grow by the inset so
+       * the logo sits below it. Elsewhere the inset is 0. */
+      padding-top: env(safe-area-inset-top, 0px);
       z-index: 1;
     }
 
@@ -227,6 +233,16 @@ export class RootNavigation extends LitElement {
             <md-icon slot="start">info</md-icon>
             ${this.localize('about-page-title')}
           </md-list-item>
+          ${this.donateUrl
+            ? html`<md-list-item>
+                <md-ripple></md-ripple>
+                <md-icon slot="start">favorite</md-icon>
+                <a href="${this.donateUrl}">
+                  <span>${this.localize('support-us')}</span>
+                  <md-icon id="open-in-new-icon">open_in_new</md-icon>
+                </a>
+              </md-list-item>`
+            : nothing}
           <md-list-item>
             <md-ripple></md-ripple>
             <md-icon slot="start">help</md-icon>

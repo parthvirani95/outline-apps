@@ -30,6 +30,8 @@ export class AddAccessKeyDialog extends LitElement {
 
   @state() hasEmptyAccessKey: boolean;
   @state() hasInvalidAccessKey: boolean;
+  /** The validator's error when it failed for a reason unrelated to the key. */
+  @state() validationErrorMessage: string | null = null;
 
   static styles = css`
     :host {
@@ -119,7 +121,15 @@ export class AddAccessKeyDialog extends LitElement {
   ) {
     super.attributeChangedCallback(attributeName, oldValue, newValue);
 
-    await this.runAccessKeyChecks(newValue);
+    // Only run access key validation when the `accessKey` property changes.
+    // Lit 3.x observes this property under the lowercased attribute name
+    // `accesskey`. Without this guard, every attribute change (including those
+    // triggered by LitElement's own reflect-to-attribute cycle) would call
+    // `runAccessKeyChecks`, which schedules a re-render, which reflects the
+    // attribute again — causing a `RangeError: Maximum call stack size exceeded`.
+    if (attributeName === 'accesskey') {
+      await this.runAccessKeyChecks(newValue);
+    }
   }
 
   render() {
@@ -143,7 +153,8 @@ export class AddAccessKeyDialog extends LitElement {
           <md-filled-text-field
             .error=${!this.hasEmptyAccessKey && this.hasInvalidAccessKey}
             @input=${this.edit}
-            error-text="${this.localize('add-access-key-dialog-error-text')}"
+            error-text="${this.validationErrorMessage ??
+            this.localize('add-access-key-dialog-error-text')}"
             label="${this.localize('add-access-key-dialog-label')}"
             rows="5"
             type="textarea"
@@ -165,12 +176,18 @@ export class AddAccessKeyDialog extends LitElement {
   }
 
   private async runAccessKeyChecks(accessKey: string | null) {
+    this.validationErrorMessage = null;
     if (accessKey === null) {
       this.hasInvalidAccessKey = true;
       this.hasEmptyAccessKey = true;
-    } else {
+      return;
+    }
+    this.hasEmptyAccessKey = false;
+    try {
       this.hasInvalidAccessKey = !(await this.accessKeyValidator(accessKey));
-      this.hasEmptyAccessKey = false;
+    } catch (e) {
+      this.hasInvalidAccessKey = true;
+      this.validationErrorMessage = e instanceof Error ? e.message : String(e);
     }
   }
 
