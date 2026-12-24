@@ -31,8 +31,6 @@ xbuild_others:
 
 xbuild: xbuild_linux xbuild_others
 
-travisbuild: xbuild
-
 clean:
 	rm -rf $(BUILDDIR)
 

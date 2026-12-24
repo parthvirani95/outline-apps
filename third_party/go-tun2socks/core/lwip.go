@@ -39,11 +39,16 @@ type lwipStack struct {
 	tpcb *C.struct_tcp_pcb
 	upcb *C.struct_udp_pcb
 
-	// closed is set by Close. Only read or written while holding lwipMutex.
+	// PATCH (N-1): closed is set by close. Only read or written while holding
+	// lwipMutex.
 	closed bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// closeOnce makes Close idempotent. A second Close used to run
+	// tcp_close/udp_remove on listening pcbs that were already freed.
+	closeOnce sync.Once
 }
 
 // NewLWIPStack listens for any incoming connections/packets and registers
@@ -90,7 +95,7 @@ func NewLWIPStack() LWIPStack {
 	}
 
 	setUDPRecvCallback(udpPCB, nil)
-	liveUDPPCB = udpPCB
+	liveUDPPCB = udpPCB // PATCH (N-1)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -121,7 +126,7 @@ func (s *lwipStack) Write(data []byte) (int, error) {
 	case <-s.ctx.Done():
 		return 0, errors.New("stack closed")
 	default:
-		return input(s, data)
+		return input(s, data) // PATCH (N-1)
 	}
 }
 
@@ -141,56 +146,52 @@ func (s *lwipStack) RestartTimeouts() {
 // Timer events will be canceled and existing connections will be closed.
 // Note this function will not free objects allocated in lwIP initialization
 // stage, e.g. the loop interface.
-//
-// PATCH (N-1): Close is idempotent. The stack is marked closed and every UDP
-// connection is closed under lwipMutex, so once Close has taken the lock no
-// input() call can reach the UDP listener and no udpConn.WriteFrom can pass the
-// listener pcb to lwIP; the pcb is then freed under the same lock. See
-// PATCHES.md.
 func (s *lwipStack) Close() error {
+	s.closeOnce.Do(s.close)
+	return nil
+}
+
+func (s *lwipStack) close() {
 	// Stop firing timer events.
 	s.cancel()
 
+	// Hold lwipMutex for the whole teardown. The timer goroutine above may
+	// still be inside sys_check_timeouts when cancel() runs, and packets
+	// may still be written to the stack; both can free TCP pcbs. Aborting
+	// every connection under one lock acquisition means no pcb can change
+	// hands between the moment we look at a conn and the moment we abort it.
 	lwipMutex.Lock()
-	if s.closed {
-		lwipMutex.Unlock()
-		return nil
-	}
-	// From here on input() drops packets for this stack.
+	defer lwipMutex.Unlock()
+
+	// PATCH (N-1): from here on input() drops packets for this stack, and
+	// udpConn.WriteFrom refuses to use its listener pcb, which is freed below
+	// under this same lock.
 	s.closed = true
 	if liveUDPPCB == s.upcb {
-		// From here on udpConn.WriteFrom refuses to use this pcb.
 		liveUDPPCB = nil
 	}
+
+	// Abort and close all TCP and UDP connections.
+	tcpConns.Range(func(_, c interface{}) bool {
+		c.(*tcpConn).abortLocked()
+		return true
+	})
 	udpConns.Range(func(_, c interface{}) bool {
 		// This only closes UDP connections in the core,
 		// UDP connections in the handler will wait till
 		// timeout, they are not closed immediately for
 		// now.
-		// udpConn.Close only takes the per-connection mutex, never lwipMutex.
 		c.(*udpConn).Close()
-		return true
-	})
-	lwipMutex.Unlock()
-
-	// Abort all TCP connections. tcpConn.Abort takes lwipMutex itself, so this
-	// must stay outside the lock.
-	tcpConns.Range(func(_, c interface{}) bool {
-		c.(*tcpConn).Abort()
 		return true
 	})
 
 	// Remove callbacks and close listening pcbs.
-	lwipMutex.Lock()
 	C.tcp_accept(s.tpcb, nil)
 	C.udp_recv(s.upcb, nil, nil)
 	C.tcp_close(s.tpcb) // FIXME handle error
 	C.udp_remove(s.upcb)
-	s.upcb = nil
+	s.upcb = nil // PATCH (N-1)
 	s.tpcb = nil
-	lwipMutex.Unlock()
-
-	return nil
 }
 
 func init() {

@@ -91,6 +91,6 @@ tool (
 	github.com/google/go-licenses/v2
 )
 
-// Patched copy of go-tun2socks v1.16.11 (lwIP UDP use-after-free fix, defect N-1).
+// Patched copy of go-tun2socks v1.17.0 (lwIP UDP use-after-free fix, defect N-1).
 // See third_party/go-tun2socks/PATCHES.md.
-replace github.com/eycorsican/go-tun2socks => ./third_party/go-tun2socks
+replace github.com/OutlineFoundation/go-tun2socks => ./third_party/go-tun2socks
