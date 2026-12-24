@@ -156,8 +156,9 @@ func (s *lwipStack) close() {
 	s.cancel()
 
 	// PATCH (N-2): a segment may be waiting in tcpConn.Receive, with lwipMutex held, for a handler that reads no more
-	// because the server behind it is dead. Wake it before asking for the lock. Every conn that can wait there is in the
-	// map: it was stored at its SYN, and new packets are refused.
+	// because the server behind it is dead. Wake it before asking for the lock. A conn stored after this walk (its SYN was
+	// already past the check in Write) cannot hold the lock for long: it is tcpConnecting, so its data is refused, and if
+	// its handler still gets the lock before us, the one stored segment goes to a relay that has just begun to read.
 	tcpConns.Range(func(_, c interface{}) bool {
 		c.(*tcpConn).sndPipeReader.Close()
 		return true
