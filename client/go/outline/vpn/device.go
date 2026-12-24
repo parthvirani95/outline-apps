@@ -41,6 +41,8 @@ type RemoteDevice struct {
 	tcpMu        sync.Mutex
 	tcpCheckDone sync.WaitGroup
 	tcpErr       error
+	// cancelCheck ends a running health check, so that Close also frees who waits in GetHealthStatus.
+	cancelCheck context.CancelFunc
 }
 
 func ConnectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr packetrelay.PacketRelay) (_ *RemoteDevice, err error) {
@@ -55,7 +57,17 @@ func ConnectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr pack
 	}
 
 	dev := &RemoteDevice{sd: sd, pr: pr}
-	dev.tcpCheckDone.Go(dev.checkTCPHealthAndUpdate)
+	checkCtx, cancelCheck := context.WithCancel(context.Background())
+	dev.cancelCheck = cancelCheck
+	defer func() {
+		if err != nil {
+			cancelCheck()
+		}
+	}()
+	dev.tcpCheckDone.Go(func() {
+		defer cancelCheck()
+		dev.checkTCPHealthAndUpdate(checkCtx)
+	})
 	ipDev, err := lwip2transport.ConfigureDeviceWithRelay(dev.sd, dev.pr)
 	if err != nil {
 		return nil, errSetupHandler("remote device failed to configure network stack", err)
@@ -72,6 +84,9 @@ func ConnectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr pack
 // example the owner and a [RelayTraffic] goroutine that reached EOF): the lwIP
 // device is closed exactly once.
 func (dev *RemoteDevice) Close() (err error) {
+	if dev.cancelCheck != nil {
+		dev.cancelCheck()
+	}
 	if dev.ReadWriteCloser != nil {
 		err = dev.ReadWriteCloser.Close()
 	}
@@ -85,9 +100,9 @@ func (d *RemoteDevice) GetHealthStatus() error {
 	return d.tcpErr
 }
 
-func (d *RemoteDevice) checkTCPHealthAndUpdate() {
+func (d *RemoteDevice) checkTCPHealthAndUpdate(ctx context.Context) {
 	slog.Debug("remote device is checking TCP health status...")
-	err := connectivity.CheckTCPConnectivity(d.sd)
+	err := connectivity.CheckTCPConnectivityContext(ctx, d.sd)
 
 	d.tcpMu.Lock()
 	defer d.tcpMu.Unlock()

@@ -21,6 +21,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"localhost/client/go/outline/platerrors"
@@ -70,7 +71,12 @@ func CheckTCPAndUDPConnectivity(
 
 // CheckTCPConnectivity checks whether the given StreamDialer can relay traffic.
 func CheckTCPConnectivity(sd transport.StreamDialer) error {
-	return CheckTCPConnectivityWithHTTP(tcpTimeout, sd, testTCPURLs)
+	return CheckTCPConnectivityContext(context.Background(), sd)
+}
+
+// CheckTCPConnectivityContext is [CheckTCPConnectivity] that returns as soon as ctx is done.
+func CheckTCPConnectivityContext(ctx context.Context, sd transport.StreamDialer) error {
+	return checkTCPConnectivityWithHTTP(ctx, tcpTimeout, sd, testTCPURLs)
 }
 
 // CheckUDPConnectivity checks whether the given PacketListener can relay traffic.
@@ -135,6 +141,17 @@ func getDNSRequest() []byte {
 // the URLs in `urlList`, which must use the 'http' scheme.
 // Returns nil on success, error on connectivity failure.
 func CheckTCPConnectivityWithHTTP(timeout time.Duration, dialer transport.StreamDialer, urlList []string) error {
+	return checkTCPConnectivityWithHTTP(context.Background(), timeout, dialer, urlList)
+}
+
+// probeResult is the result of one probe. The returned error keeps only the text of its cause, so refused is kept
+// beside it.
+type probeResult struct {
+	err     error
+	refused bool // our own server refused the connection
+}
+
+func checkTCPConnectivityWithHTTP(ctx context.Context, timeout time.Duration, dialer transport.StreamDialer, urlList []string) error {
 	if len(urlList) == 0 {
 		return errors.New("test url list is empty")
 	}
@@ -143,10 +160,10 @@ func CheckTCPConnectivityWithHTTP(timeout time.Duration, dialer transport.Stream
 	}
 
 	deadline := time.Now().Add(timeout)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	errCh := make(chan error, len(urlList))
+	resCh := make(chan probeResult, len(urlList))
 	for i, targetURL := range urlList {
 		go func() {
 			// We pre-define the start time of the probes to make their timing independent of each other
@@ -161,7 +178,13 @@ func CheckTCPConnectivityWithHTTP(timeout time.Duration, dialer transport.Stream
 				// We use math/rand here because there's no need for strong encryption.
 				time.Sleep(time.Duration(beginMs+rand.Intn(endMs-beginMs+1)) * time.Millisecond)
 			}
-			errCh <- testTCPWithOneURL(ctx, dialer, targetURL)
+			var res probeResult
+			res.err = testTCPWithOneURL(ctx, transport.FuncStreamDialer(func(ctx context.Context, addr string) (transport.StreamConn, error) {
+				conn, err := dialer.DialStream(ctx, addr)
+				res.refused = errors.Is(err, syscall.ECONNREFUSED)
+				return conn, err
+			}), targetURL)
+			resCh <- res
 		}()
 	}
 	var firstErr error
@@ -170,13 +193,19 @@ func CheckTCPConnectivityWithHTTP(timeout time.Duration, dialer transport.Stream
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
-		case err := <-errCh:
+		case res := <-resCh:
+			err := res.err
 			pending -= 1
 			if err == nil {
 				return nil
 			}
 			if firstErr == nil {
 				firstErr = err
+			}
+			// The server's port is closed: the other probes would go through the same closed door. A timeout or a
+			// reset can be a moment of bad network, so there the other probes still run.
+			if res.refused {
+				return err
 			}
 		}
 	}
