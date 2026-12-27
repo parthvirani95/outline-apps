@@ -25,7 +25,7 @@ import (
 
 // TrafficBytes is what one [RemoteDevice] has carried since it was connected: payload only, without the IP, TCP and
 // UDP headers. The in-app network stack answers and acknowledges by itself, so whole packets would show received bytes
-// even when the server is dead.
+// even when the server is dead. For the same reason a DNS answer that the SDK makes on the phone is not in Rx.
 type TrafficBytes struct {
 	Rx int64 // from the server towards the apps
 	Tx int64 // from the apps towards the server
@@ -70,7 +70,7 @@ func (d *countingDevice) Write(p []byte) (int, error) {
 func (d *countingDevice) Read(p []byte) (int, error) {
 	n, err := d.ReadWriteCloser.Read(p)
 	if n > 0 {
-		d.traffic.rx.Add(int64(payloadLen(p[:n])))
+		d.traffic.rx.Add(int64(receivedLen(p[:n])))
 	}
 	return n, err
 }
@@ -93,7 +93,7 @@ type countingWriter struct {
 func (w *countingWriter) Write(p []byte) (int, error) {
 	n, err := w.Writer.Write(p)
 	if err == nil {
-		w.traffic.rx.Add(int64(payloadLen(p)))
+		w.traffic.rx.Add(int64(receivedLen(p)))
 	}
 	return n, err
 }
@@ -103,37 +103,30 @@ const (
 	protocolUDP = 17
 )
 
+const (
+	portDNS         = 53
+	dnsHeaderLen    = 12
+	dnsFlagsByte    = 2
+	dnsAnswerCutOff = 0x82 // QR and TC
+)
+
+// receivedLen is payloadLen for a packet towards the apps, but 0 for a DNS answer that says "cut off, ask over TCP".
+// The dnstruncate relay of the SDK answers every question like that by itself when the server has no UDP: the bytes never
+// left the phone, and they would hide a server that carries nothing. When a real server says it, nothing is lost: the
+// answer over TCP counts.
+func receivedLen(packet []byte) int {
+	protocol, transport := transportOf(packet)
+	if protocol == protocolUDP && len(transport) >= 8+dnsHeaderLen && binary.BigEndian.Uint16(transport) == portDNS &&
+		transport[8+dnsFlagsByte]&dnsAnswerCutOff == dnsAnswerCutOff {
+		return 0
+	}
+	return payloadLen(packet)
+}
+
 // payloadLen returns the bytes behind the IP and the TCP or UDP header of a packet; 0 for every other or broken packet.
 // A later fragment has no TCP or UDP header and counts as 0 too.
 func payloadLen(packet []byte) int {
-	if len(packet) == 0 {
-		return 0
-	}
-	var transport []byte
-	var protocol byte
-	switch packet[0] >> 4 {
-	case 4:
-		if len(packet) < 20 {
-			return 0
-		}
-		headerLen, total := int(packet[0]&0x0f)*4, int(binary.BigEndian.Uint16(packet[2:4]))
-		fragmentOffset := binary.BigEndian.Uint16(packet[6:8]) & 0x1fff
-		if headerLen < 20 || total < headerLen || total > len(packet) || fragmentOffset != 0 {
-			return 0
-		}
-		transport, protocol = packet[headerLen:total], packet[9]
-	case 6:
-		if len(packet) < 40 {
-			return 0
-		}
-		total := 40 + int(binary.BigEndian.Uint16(packet[4:6]))
-		if total > len(packet) {
-			return 0
-		}
-		transport, protocol = packet[40:total], packet[6]
-	default:
-		return 0
-	}
+	protocol, transport := transportOf(packet)
 	switch protocol {
 	case protocolTCP:
 		if len(transport) < 20 {
@@ -151,5 +144,35 @@ func payloadLen(packet []byte) int {
 		return len(transport) - 8
 	default:
 		return 0
+	}
+}
+
+// transportOf returns what lies behind the IP header, and its protocol; nil for a broken packet and a later fragment.
+func transportOf(packet []byte) (protocol byte, transport []byte) {
+	if len(packet) == 0 {
+		return 0, nil
+	}
+	switch packet[0] >> 4 {
+	case 4:
+		if len(packet) < 20 {
+			return 0, nil
+		}
+		headerLen, total := int(packet[0]&0x0f)*4, int(binary.BigEndian.Uint16(packet[2:4]))
+		fragmentOffset := binary.BigEndian.Uint16(packet[6:8]) & 0x1fff
+		if headerLen < 20 || total < headerLen || total > len(packet) || fragmentOffset != 0 {
+			return 0, nil
+		}
+		return packet[9], packet[headerLen:total]
+	case 6:
+		if len(packet) < 40 {
+			return 0, nil
+		}
+		total := 40 + int(binary.BigEndian.Uint16(packet[4:6]))
+		if total > len(packet) {
+			return 0, nil
+		}
+		return packet[6], packet[40:total]
+	default:
+		return 0, nil
 	}
 }
