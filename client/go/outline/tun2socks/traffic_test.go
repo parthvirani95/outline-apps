@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -361,6 +362,13 @@ func TestTrafficBytesNames(t *testing.T) {
 			require.Zero(t, names, "received at port 53: "+name)
 		}
 	}
+	// Over TCP the third byte is a part of the id, so it can look like "cut off" and is still an answer of the server.
+	overTCP := ports(53, app, tcp(5, 90))
+	overTCP[20+dnsFlagsByte] = 0x83
+	for _, packet := range [][]byte{ipv4(protocolTCP, 5, overTCP), ipv6(protocolTCP, overTCP)} {
+		all, names := received(packet)
+		require.Equal(t, []int{90, 90}, []int{all, names}, "tcp with the bits of a cut-off answer")
+	}
 	for _, cutOff := range [][]byte{ipv4(protocolUDP, 5, dns(53, app, 0x83, 58)), ipv6(protocolUDP, dns(53, app, 0x83, 58))} {
 		all, names := received(cutOff)
 		require.Equal(t, []int{0, 0}, []int{all, names}, "made on the phone")
@@ -411,33 +419,35 @@ func TestTrafficBytesNamesEveryWay(t *testing.T) {
 	}
 }
 
+// The writer does nothing but count, for as long as somebody reads, so that a wrong order of the four loads is met. One
+// writer for both ways: with two CPUs a second one would often not run at all.
 func TestTrafficBytesNamesAreNeverMoreThanTheWhole(t *testing.T) {
-	const rounds = 20000
-	answers := make([][]byte, rounds)
-	for i := range answers {
-		answers[i] = ipv4(protocolUDP, 5, dns(53, 40000, 0x81, 20))
-	}
-	d := deviceWith(&packetDevice{packets: answers})
+	const reads, size = 5_000_000, 20
+	d := deviceWith(&packetDevice{})
+	answer, question := ipv4(protocolUDP, 5, dns(53, 40000, 0x81, size)), ipv4(protocolUDP, 5, dns(40000, 53, 0x01, size))
+	var stop atomic.Bool
+	var all int64
 	var wg sync.WaitGroup
-	wg.Go(func() { _, _ = io.Copy(io.Discard, d.rd.ReadWriteCloser) })
 	wg.Go(func() {
-		for range rounds {
-			_, _ = d.Write(ipv4(protocolUDP, 5, dns(40000, 53, 0x01, 20)))
+		for ; !stop.Load(); all += size {
+			d.traffic.addReceived(answer)
+			d.traffic.addSent(question)
 		}
 	})
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	for running := true; running; {
-		select {
-		case <-done:
-			running = false
-		default:
-		}
+	wrongRx, wrongTx := 0, 0
+	for range reads {
 		b := d.TrafficBytes()
-		require.LessOrEqual(t, b.RxNames, b.Rx)
-		require.LessOrEqual(t, b.TxNames, b.Tx)
+		if b.RxNames > b.Rx {
+			wrongRx++
+		}
+		if b.TxNames > b.Tx {
+			wrongTx++
+		}
 	}
-	const all = rounds * 20
+	stop.Store(true)
+	wg.Wait()
+	require.Zero(t, wrongRx, "received")
+	require.Zero(t, wrongTx, "sent")
 	require.Equal(t, TrafficBytes{Rx: all, Tx: all, RxNames: all, TxNames: all}, *d.TrafficBytes())
 }
 
