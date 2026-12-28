@@ -15,15 +15,21 @@
 package tun2socks
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.getoutline.org/sdk/network/dnstruncate"
+	"golang.getoutline.org/sdk/network/lwip2transport"
+	"golang.getoutline.org/sdk/transport"
 
 	"localhost/client/go/outline/vpn"
 )
@@ -53,6 +59,17 @@ func tcp(offset, payload int) []byte {
 }
 
 func udp(payload int) []byte { return make([]byte, 8+payload) }
+
+// The whole of a packet from the apps and towards them.
+func payloadLen(packet []byte) int {
+	all, _ := sent(packet)
+	return all
+}
+
+func receivedLen(packet []byte) int {
+	all, _ := received(packet)
+	return all
+}
 
 func TestTrafficBytesPayloadLen(t *testing.T) {
 	fragment := ipv4(protocolUDP, 5, udp(100))
@@ -167,7 +184,7 @@ func TestTrafficBytesAnswersMadeOnThePhoneEveryWay(t *testing.T) {
 			require.NoError(t, read(d), name)
 			_, err := d.rd.Write(ipv4(protocolUDP, 5, dns(40000, 53, 0x01, 40)))
 			require.NoError(t, err)
-			require.Equal(t, TrafficBytes{Rx: 1000, Tx: 40}, *d.TrafficBytes(), name)
+			require.Equal(t, TrafficBytes{Rx: 1000, Tx: 40, TxNames: 40}, *d.TrafficBytes(), name)
 		}
 	}
 }
@@ -291,4 +308,231 @@ func TestTrafficBytesWhileRunning(t *testing.T) {
 	}
 	wg.Wait()
 	require.Equal(t, &TrafficBytes{Tx: 4000}, d.TrafficBytes())
+}
+
+// ports writes the ports into a TCP or UDP header.
+func ports(from, to uint16, transport []byte) []byte {
+	binary.BigEndian.PutUint16(transport[0:], from)
+	binary.BigEndian.PutUint16(transport[2:], to)
+	return transport
+}
+
+func TestTrafficBytesNames(t *testing.T) {
+	const app = 40000
+	for name, tc := range map[string]struct {
+		packet     func(from, to uint16) []byte
+		server     uint16
+		all, names int
+	}{
+		"udp":                  {func(f, to uint16) []byte { return ipv4(protocolUDP, 5, dns(f, to, 0x01, 58)) }, 53, 58, 58},
+		"udp, ipv6":            {func(f, to uint16) []byte { return ipv6(protocolUDP, dns(f, to, 0x01, 58)) }, 53, 58, 58},
+		"udp, ip with options": {func(f, to uint16) []byte { return ipv4(protocolUDP, 7, dns(f, to, 0x01, 58)) }, 53, 58, 58},
+		"udp, no whole name":   {func(f, to uint16) []byte { return ipv4(protocolUDP, 5, dns(f, to, 0x83, 11)) }, 53, 11, 11},
+		"tcp":                  {func(f, to uint16) []byte { return ipv4(protocolTCP, 5, ports(f, to, tcp(5, 90))) }, 53, 90, 90},
+		"tcp, ipv6":            {func(f, to uint16) []byte { return ipv6(protocolTCP, ports(f, to, tcp(8, 90))) }, 53, 90, 90},
+		"tcp, no content":      {func(f, to uint16) []byte { return ipv4(protocolTCP, 5, ports(f, to, tcp(5, 0))) }, 53, 0, 0},
+		"private dns":          {func(f, to uint16) []byte { return ipv4(protocolTCP, 5, ports(f, to, tcp(5, 90))) }, 853, 90, 0},
+		"private dns, udp":     {func(f, to uint16) []byte { return ipv6(protocolUDP, ports(f, to, udp(90))) }, 853, 90, 0},
+		"https":                {func(f, to uint16) []byte { return ipv6(protocolTCP, ports(f, to, tcp(5, 90))) }, 443, 90, 0},
+		"https over udp":       {func(f, to uint16) []byte { return ipv4(protocolUDP, 5, ports(f, to, udp(90))) }, 443, 90, 0},
+		"icmp":                 {func(f, to uint16) []byte { return ipv4(1, 5, ports(f, to, udp(90))) }, 53, 0, 0},
+		"first fragment": {func(f, to uint16) []byte {
+			p := ipv4(protocolUDP, 5, dns(f, to, 0x01, 100))
+			binary.BigEndian.PutUint16(p[6:], 0x2000)
+			return p
+		}, 53, 100, 100},
+		"later fragment": {func(f, to uint16) []byte {
+			p := ipv4(protocolUDP, 5, dns(f, to, 0x01, 100))
+			binary.BigEndian.PutUint16(p[6:], 185)
+			return p
+		}, 53, 0, 0},
+		"broken": {func(f, to uint16) []byte { return ipv4(protocolTCP, 5, ports(f, to, tcp(5, 90)))[:60] }, 53, 0, 0},
+	} {
+		all, names := sent(tc.packet(app, tc.server))
+		require.Equal(t, []int{tc.all, tc.names}, []int{all, names}, "sent: "+name)
+		all, names = received(tc.packet(tc.server, app))
+		require.Equal(t, []int{tc.all, tc.names}, []int{all, names}, "received: "+name)
+
+		// Port 53 on the phone's side says nothing.
+		if tc.server != 53 {
+			_, names = sent(tc.packet(53, tc.server))
+			require.Zero(t, names, "sent from port 53: "+name)
+			_, names = received(tc.packet(tc.server, 53))
+			require.Zero(t, names, "received at port 53: "+name)
+		}
+	}
+	for _, cutOff := range [][]byte{ipv4(protocolUDP, 5, dns(53, app, 0x83, 58)), ipv6(protocolUDP, dns(53, app, 0x83, 58))} {
+		all, names := received(cutOff)
+		require.Equal(t, []int{0, 0}, []int{all, names}, "made on the phone")
+	}
+}
+
+func TestTrafficBytesNamesEveryWay(t *testing.T) {
+	packets := func() [][]byte {
+		return [][]byte{
+			ipv4(protocolUDP, 5, dns(53, 40000, 0x81, 200)),
+			ipv4(protocolUDP, 5, dns(53, 40000, 0x83, 58)), // made on the phone
+			ipv6(protocolTCP, ports(53, 40000, tcp(5, 30))),
+			ipv4(protocolTCP, 5, ports(443, 40000, tcp(5, 1000))),
+			ipv4(protocolTCP, 5, ports(853, 40000, tcp(5, 7))),
+		}
+	}
+	for name, read := range map[string]func(*RemoteDevice) error{
+		"read": func(d *RemoteDevice) error {
+			for buf := make([]byte, 1500); ; {
+				if _, err := d.rd.Read(buf); err != nil {
+					return nil
+				}
+			}
+		},
+		"write to": func(d *RemoteDevice) error {
+			_, err := d.rd.ReadWriteCloser.(io.WriterTo).WriteTo(io.Discard)
+			return err
+		},
+		"io.Copy": func(d *RemoteDevice) error {
+			_, err := io.Copy(io.Discard, d.rd.ReadWriteCloser)
+			return err
+		},
+	} {
+		for _, inner := range []io.ReadWriteCloser{&packetDevice{packets: packets()}, readerOnly{&packetDevice{packets: packets()}}} {
+			d := deviceWith(inner)
+			require.NoError(t, read(d), name)
+			require.Equal(t, TrafficBytes{Rx: 1237, RxNames: 230}, *d.TrafficBytes(), name)
+
+			// iPhone: through RemoteDevice.Write. Android: through the embedded device.
+			for _, w := range []io.Writer{d, d.rd.ReadWriteCloser} {
+				_, err := w.Write(ipv4(protocolUDP, 5, dns(40000, 53, 0x01, 40)))
+				require.NoError(t, err)
+				_, err = w.Write(ipv4(protocolTCP, 5, ports(40000, 443, tcp(5, 500))))
+				require.NoError(t, err)
+			}
+			require.Equal(t, TrafficBytes{Rx: 1237, Tx: 1080, RxNames: 230, TxNames: 80}, *d.TrafficBytes(), name)
+		}
+	}
+}
+
+func TestTrafficBytesNamesAreNeverMoreThanTheWhole(t *testing.T) {
+	const rounds = 20000
+	answers := make([][]byte, rounds)
+	for i := range answers {
+		answers[i] = ipv4(protocolUDP, 5, dns(53, 40000, 0x81, 20))
+	}
+	d := deviceWith(&packetDevice{packets: answers})
+	var wg sync.WaitGroup
+	wg.Go(func() { _, _ = io.Copy(io.Discard, d.rd.ReadWriteCloser) })
+	wg.Go(func() {
+		for range rounds {
+			_, _ = d.Write(ipv4(protocolUDP, 5, dns(40000, 53, 0x01, 20)))
+		}
+	})
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+		b := d.TrafficBytes()
+		require.LessOrEqual(t, b.RxNames, b.Rx)
+		require.LessOrEqual(t, b.TxNames, b.Tx)
+	}
+	const all = rounds * 20
+	require.Equal(t, TrafficBytes{Rx: all, Tx: all, RxNames: all, TxNames: all}, *d.TrafficBytes())
+}
+
+func TestTrafficBytesCountWithoutAllocation(t *testing.T) {
+	traffic := &trafficCounter{}
+	answer, question := ipv4(protocolUDP, 5, dns(53, 40000, 0x81, 58)), ipv6(protocolTCP, ports(40000, 53, tcp(5, 58)))
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		traffic.addReceived(answer)
+		traffic.addSent(question)
+	}))
+}
+
+// serverConn is a connection through a server that says only this, then ends.
+type serverConn struct {
+	net.Conn
+	io.Reader
+}
+
+func (c serverConn) Read(p []byte) (int, error)  { return c.Reader.Read(p) }
+func (c serverConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c serverConn) CloseRead() error            { return nil }
+func (c serverConn) CloseWrite() error           { return nil }
+
+// The real network stack of the phone: its handshakes, refusals and ends must not look like an answer of the server.
+func TestTrafficBytesConnectsThatGetNothing(t *testing.T) {
+	const syn, fin, rst, ack = 0x02, 0x01, 0x04, 0x10
+	dials, says := 0, ""
+	dialer := transport.FuncStreamDialer(func(context.Context, string) (transport.StreamConn, error) {
+		if dials++; dials%2 == 0 && says == "" {
+			return nil, errors.New("refused")
+		}
+		return serverConn{Reader: bytes.NewReader([]byte(says))}, nil
+	})
+	relay, err := dnstruncate.NewPacketRelay()
+	require.NoError(t, err)
+	stack, err := lwip2transport.ConfigureDeviceWithRelay(dialer, relay)
+	require.NoError(t, err)
+	d := deviceWith(stack)
+
+	fromStack := make(chan []byte, 1000)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for buf := make([]byte, 1500); ; {
+			n, err := d.rd.Read(buf)
+			if err != nil {
+				return
+			}
+			fromStack <- bytes.Clone(buf[:n])
+		}
+	})
+	defer wg.Wait()
+	defer d.Close()
+
+	segment := func(port uint16, flags byte, seq, acked uint32, payload int) []byte {
+		s := ports(port, 443, tcp(5, payload))
+		binary.BigEndian.PutUint32(s[4:], seq)
+		binary.BigEndian.PutUint32(s[8:], acked)
+		s[13] = flags
+		binary.BigEndian.PutUint16(s[14:], 65535)
+		p := ipv4(protocolTCP, 5, s)
+		p[8] = 64
+		copy(p[12:], []byte{10, 0, 0, 2, 192, 0, 2, 1})
+		return p
+	}
+	// wait returns the header of the next segment for this port that has one of the flags.
+	wait := func(port uint16, flags byte) []byte {
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case p := <-fromStack:
+				if s := p[20:]; binary.BigEndian.Uint16(s[2:]) == port && s[13]&flags != 0 {
+					return s
+				}
+			case <-timeout:
+				require.FailNow(t, "no answer of the stack", "port %d, flags %x", port, flags)
+			}
+		}
+	}
+	ends := map[bool]int{}
+	connect := func(port uint16) {
+		_, err := d.Write(segment(port, syn, 1000, 0, 0))
+		require.NoError(t, err)
+		shaken := wait(port, syn)
+		_, err = d.Write(segment(port, ack, 1001, binary.BigEndian.Uint32(shaken[4:])+1, 0))
+		require.NoError(t, err)
+		ends[wait(port, rst|fin)[13]&rst != 0]++
+	}
+
+	for i := range 50 {
+		connect(uint16(40000 + i))
+	}
+	require.Equal(t, map[bool]int{true: 25, false: 25}, ends, "refused, and ended without a word")
+	require.Equal(t, TrafficBytes{}, *d.TrafficBytes())
+
+	says = "one word of a real server"
+	connect(41000)
+	require.Equal(t, TrafficBytes{Rx: int64(len(says))}, *d.TrafficBytes())
 }
