@@ -90,7 +90,7 @@ func (d *RemoteDevice) GetHealthStatus() *perrs.PlatformError {
 // Limits of [RemoteDevice.CheckServer]. Under 3 s the spare test pages would all start at the same moment.
 const (
 	minCheckServerTimeout = 3 * time.Second
-	maxCheckServerTimeout = 10 * time.Second
+	maxCheckServerTimeout = 20 * time.Second
 )
 
 func checkServerTimeout(timeoutMs int64) time.Duration {
@@ -98,7 +98,7 @@ func checkServerTimeout(timeoutMs int64) time.Duration {
 	return time.Duration(min(max(timeoutMs, minCheckServerTimeout.Milliseconds()), maxCheckServerTimeout.Milliseconds())) * time.Millisecond
 }
 
-// CheckServer asks the server again, while the tunnel runs. nil: it answered. timeoutMs is held between 3 000 and 10 000.
+// CheckServer asks the server again, while the tunnel runs. nil: it answered. timeoutMs is held between 3 000 and 20 000.
 //
 // It BLOCKS until then: never call it on a main thread or under a lock. An error means that no answer came back in this
 // time; the phone may be offline or slow just as well as the server dead. A Close meanwhile neither waits for the call

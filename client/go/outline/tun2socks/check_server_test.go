@@ -43,8 +43,9 @@ func TestCheckServerClampsAndClosed(t *testing.T) {
 		0:             3 * time.Second,
 		2_999:         3 * time.Second,
 		5_000:         5 * time.Second,
-		60_000:        10 * time.Second,
-		math.MaxInt64: 10 * time.Second,
+		20_000:        20 * time.Second,
+		60_000:        20 * time.Second,
+		math.MaxInt64: 20 * time.Second,
 	} {
 		require.Equal(t, want, checkServerTimeout(ms), ms)
 	}
