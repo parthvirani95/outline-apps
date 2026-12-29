@@ -109,6 +109,8 @@ type PacketRelay struct {
 	ConnectionProviderInfo
 	packetrelay.PacketRelay
 	NotifyNetworkChanged func()
+	// EndSession ends what still runs for the session. A later NotifyNetworkChanged begins a new one.
+	EndSession func()
 }
 
 // DialFunc is a generic dialing function that can return any type of connction given a context and address.

@@ -76,6 +76,9 @@ func (c *Client) StartSession() error {
 func (c *Client) EndSession() error {
 	slog.Debug("Ending session")
 	c.sessionCancel()
+	if c.pr.EndSession != nil {
+		c.pr.EndSession()
+	}
 	return nil
 }
 
