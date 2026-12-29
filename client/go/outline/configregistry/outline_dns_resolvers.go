@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,8 +41,10 @@ const (
 	dnsTCPLimit = 10 * time.Second
 	// dnsTCPIdle ends a connection of the phone that asks nothing more.
 	dnsTCPIdle = 15 * time.Second
-	// dnsTCPQuestions is how many questions of one connection are under way at once; the next one waits.
+	// dnsTCPQuestions is how many questions of one connection are under way at once; the next ones wait, up to
+	// dnsTCPWaiting bytes: about 280 questions of a phone. With more, the connection answers what it has taken, and ends.
 	dnsTCPQuestions = 4
+	dnsTCPWaiting   = 8 * 1024
 	// dnsCheckInterval is the shortest time between two checks that a badly answered name causes.
 	dnsCheckInterval = time.Minute
 )
@@ -324,21 +327,28 @@ func (h *dnsReplyHandler) HandlePacket(p []byte, source netip.AddrPort) error {
 // dnsConn is what the phone reaches when it opens a TCP connection to the local address: questions are written to it,
 // and their replies are read from it, in the order in which they come. Every question has its own connection to the
 // resolver, which only one of several questions on one connection of the phone notices.
+//
+// Write and ReadFrom never wait for an answer: the network stack hands the bytes of the phone over while it holds the
+// lock that every packet of every app needs, also the replies of this connection.
 type dnsConn struct {
 	resolvers *dnsResolvers
 	ctx       context.Context // ends with the connection or the session; then a reader gets io.EOF
 	cancel    context.CancelFunc
 	replies   chan []byte
-	slots     chan struct{}
 	idle      *time.Timer
 	rest      []byte // of a reply that Read has not given out yet
 
-	writeMu sync.Mutex
-	begun   []byte // the part of a question that has come so far
+	mu           sync.Mutex // never held while anything waits
+	begun        []byte     // the part of a question that has come so far
+	finished     bool       // no question is taken any more
+	underWay     int
+	waiting      []dnsQuestion
+	waitingBytes int
+}
 
-	mu       sync.Mutex
-	finished bool // no question comes any more
-	underWay int
+type dnsQuestion struct {
+	message []byte
+	until   time.Time // the time that it waits counts too
 }
 
 var _ transport.StreamConn = (*dnsConn)(nil)
@@ -346,88 +356,108 @@ var _ io.WriterTo = (*dnsConn)(nil)
 var _ io.ReaderFrom = (*dnsConn)(nil)
 
 func newDNSConn(resolvers *dnsResolvers) *dnsConn {
-	c := &dnsConn{resolvers: resolvers, replies: make(chan []byte), slots: make(chan struct{}, dnsTCPQuestions)}
+	c := &dnsConn{resolvers: resolvers, replies: make(chan []byte)}
 	_, session := resolvers.now()
 	c.ctx, c.cancel = context.WithCancel(session)
-	c.mu.Lock() // finish reads idle, and the timer may be faster than this assignment
+	c.mu.Lock() // finishLocked reads idle, and the timer may be faster than this assignment
 	defer c.mu.Unlock()
 	c.idle = time.AfterFunc(dnsTCPIdle, c.finish)
 	return c
 }
 
+// Write takes the questions in p. While the last answers of a finished connection are still due it throws p away: an
+// error would make the network stack reset the connection, and the phone would lose them.
 func (c *dnsConn) Write(p []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	c.idle.Reset(dnsTCPIdle)
-	c.begun = append(c.begun, p...)
-	for len(c.begun) >= 2 {
-		end := 2 + int(binary.BigEndian.Uint16(c.begun))
-		if len(c.begun) < end {
-			break
-		}
-		question := bytes.Clone(c.begun[2:end])
-		c.begun = c.begun[end:]
-		if len(question) < dnsHeaderLen {
-			c.finish()
-		}
-		if !c.begin() {
-			return 0, net.ErrClosed
-		}
-		go c.answer(question)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.finished {
+		c.idle.Reset(dnsTCPIdle)
+		c.begun = append(c.begun, p...)
+		c.takeLocked()
+	}
+	if c.ctx.Err() != nil {
+		return 0, net.ErrClosed
 	}
 	return len(p), nil
 }
 
-func (c *dnsConn) answer(question []byte) {
-	defer c.done()
-	ctx, cancel := context.WithTimeout(c.ctx, dnsTCPLimit)
+// takeLocked takes every whole question that has come. What is no question, or too much, finishes the connection.
+func (c *dnsConn) takeLocked() {
+	for len(c.begun) >= 2 {
+		length := int(binary.BigEndian.Uint16(c.begun))
+		if length < dnsHeaderLen || c.waitingBytes+length > dnsTCPWaiting {
+			c.begun = nil
+			c.finishLocked()
+			return
+		}
+		if len(c.begun) < 2+length {
+			return
+		}
+		question := dnsQuestion{bytes.Clone(c.begun[2 : 2+length]), time.Now().Add(dnsTCPLimit)}
+		c.begun = c.begun[2+length:]
+		if c.underWay < dnsTCPQuestions {
+			c.underWay++
+			go c.work(question)
+		} else {
+			c.waiting = append(c.waiting, question)
+			c.waitingBytes += length
+		}
+	}
+}
+
+// work answers a question, and then the waiting ones, one after the other.
+func (c *dnsConn) work(question dnsQuestion) {
+	for more := true; more; question, more = c.nextQuestion() {
+		if !c.answer(question) {
+			c.finish() // the phone sees that nothing comes, as soon as the others have their answer
+		}
+	}
+}
+
+func (c *dnsConn) nextQuestion() (dnsQuestion, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.waiting) == 0 {
+		c.underWay--
+		c.endIfFinishedLocked()
+		return dnsQuestion{}, false
+	}
+	question := c.waiting[0]
+	c.waiting = slices.Delete(c.waiting, 0, 1)
+	c.waitingBytes -= len(question.message)
+	return question, true
+}
+
+// answer returns false when the phone got no reply: there is none, or the phone does not take it.
+func (c *dnsConn) answer(question dnsQuestion) bool {
+	ctx, cancel := context.WithDeadline(c.ctx, question.until)
 	defer cancel() // ends the connections to the resolvers
 	replies := make(chan dnsReply, 2)
 	ask := func(resolver int) {
-		replies <- dnsReply{resolver, c.resolvers.askTCP(ctx, resolver, question)}
+		replies <- dnsReply{resolver, c.resolvers.askTCP(ctx, resolver, question.message)}
 	}
 	first, _ := c.resolvers.now()
 	go ask(first)
 	reply := c.resolvers.resolve(ctx, first, func() error { go ask(1 - first); return nil }, replies)
 	if reply == nil {
-		c.finish() // the phone sees at once that nothing comes
-		return
+		return false
 	}
 	select {
 	case c.replies <- dnsFrame(reply):
-	case <-c.ctx.Done():
-	}
-}
-
-// begin waits for a free slot. It returns false when the connection takes no question any more.
-func (c *dnsConn) begin() bool {
-	select {
-	case c.slots <- struct{}{}:
-	case <-c.ctx.Done():
+		return true
+	case <-ctx.Done():
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.finished {
-		<-c.slots
-		return false
-	}
-	c.underWay++
-	return true
 }
 
-func (c *dnsConn) done() {
-	<-c.slots
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.underWay--
-	c.endIfFinishedLocked()
-}
-
-// finish lets the questions that are under way end, and takes no more.
+// finish lets the questions that have been taken end, and takes no more.
 func (c *dnsConn) finish() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.finishLocked()
+}
+
+func (c *dnsConn) finishLocked() {
 	c.idle.Stop()
 	c.finished = true
 	c.endIfFinishedLocked()
