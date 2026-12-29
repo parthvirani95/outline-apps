@@ -667,6 +667,82 @@ func TestDNSManyQuestionsOnOneConnection(t *testing.T) {
 	})
 }
 
+// The network stack hands the questions over while it holds its lock: a Write that waits stops the whole tunnel.
+func TestDNSAWriteNeverWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		how              says
+		questions, taken int
+		end              time.Duration // of the connection, for a phone that does not close its side
+	}{
+		"answers":             {says{}, 100, 100, dnsTCPIdle},
+		"too many":            {says{}, 1000, 4 + dnsTCPWaiting/len(question(0, "a.example")), 77 * pathTime},
+		"silent":              {silent, 100, 0, dnsTCPLimit},
+		"silent and too many": {silent, 1000, 0, dnsTCPLimit},
+		"slow":                {says{after: 950 * time.Millisecond}, 100, 36, dnsTCPLimit}, // the wait counts too
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				s := newFakeServer()
+				s.names[cloudflare], s.names[google] = tc.how, tc.how
+				pair := session(t, s)
+				conn, err := pair.DialStream(t.Context(), linkLocalDNS.String())
+				require.NoError(t, err)
+				defer conn.Close()
+				begin := time.Now()
+				for id := range tc.questions {
+					_, err := conn.Write(dnsFrame(question(uint16(id), "a.example")))
+					require.NoError(t, err)
+				}
+				require.Zero(t, time.Since(begin))
+				seen := map[uint16]bool{}
+				for {
+					reply, err := readFrame(conn)
+					if err != nil {
+						require.Equal(t, io.EOF, err)
+						break
+					}
+					seen[binary.BigEndian.Uint16(reply)] = true
+				}
+				require.Len(t, seen, tc.taken)
+				require.Equal(t, tc.end, time.Since(begin))
+				_, err = conn.Write(dnsFrame(question(1, "a.example")))
+				require.Error(t, err)
+				_, peak := s.connections()
+				require.LessOrEqual(t, peak, 2*dnsTCPQuestions)
+			})
+		})
+	}
+}
+
+// What is no question of a phone is not collected either.
+func TestDNSATooLongQuestion(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		conn, err := session(t, newFakeServer()).DialStream(t.Context(), linkLocalDNS.String())
+		require.NoError(t, err)
+		_, err = conn.Write([]byte{0xff, 0xff, 1})
+		require.Error(t, err)
+		_, err = conn.Read(make([]byte, 1))
+		require.Equal(t, io.EOF, err)
+	})
+}
+
+// A phone that takes no reply keeps nothing alive; bubble fails when a goroutine is left.
+func TestDNSNobodyTakesTheReplies(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		pair := session(t, newFakeServer())
+		conn, err := pair.DialStream(t.Context(), linkLocalDNS.String())
+		require.NoError(t, err)
+		for id := range 20 {
+			_, err := conn.Write(dnsFrame(question(uint16(id), "a.example")))
+			require.NoError(t, err)
+		}
+		time.Sleep(dnsTCPLimit)
+		synctest.Wait()
+		_, err = conn.Read(make([]byte, 1))
+		require.Equal(t, io.EOF, err)
+	})
+}
+
 func TestDNSAConnectionWithoutQuestions(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		pair := session(t, newFakeServer())
