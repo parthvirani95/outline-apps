@@ -22,9 +22,9 @@ import (
 )
 
 func TestOutlineDNSResolvers(t *testing.T) {
-	require.ElementsMatch(t, []netip.AddrPort{
+	require.Equal(t, [2]netip.AddrPort{ // in this order
 		netip.MustParseAddrPort("1.1.1.1:53"),
-		netip.MustParseAddrPort("9.9.9.9:53"),
+		netip.MustParseAddrPort("8.8.8.8:53"),
 	}, outlineDNSResolvers)
 }
 
