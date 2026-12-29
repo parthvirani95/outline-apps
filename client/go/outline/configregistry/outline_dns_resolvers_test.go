@@ -714,6 +714,25 @@ func TestDNSAWriteNeverWaits(t *testing.T) {
 	}
 }
 
+// A connection that lives long takes as many as a new one: what has been answered gives its place back.
+func TestDNSOneConnectionForLong(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		conn, err := session(t, newFakeServer()).DialStream(t.Context(), linkLocalDNS.String())
+		require.NoError(t, err)
+		defer conn.Close()
+		for range 20 {
+			for id := range 50 {
+				_, err := conn.Write(dnsFrame(question(uint16(id), "a.example")))
+				require.NoError(t, err)
+			}
+			for range 50 {
+				_, err := readFrame(conn)
+				require.NoError(t, err)
+			}
+		}
+	})
+}
+
 // What is no question of a phone is not collected either.
 func TestDNSATooLongQuestion(t *testing.T) {
 	bubble(t, func(t *testing.T) {
