@@ -64,7 +64,8 @@ type tcpConn struct {
 	localAddr     *net.TCPAddr
 	connKeyArg    unsafe.Pointer
 	connKey       uint32
-	canWrite      *sync.Cond // Condition variable to implement TCP backpressure.
+	writing       sync.Mutex    // PATCH (N-3): one Write at a time. Held while Write waits; the callbacks never ask for it.
+	wakeUp        chan struct{} // PATCH (N-3): one place, so a sign that comes before Write waits is kept. See sign.
 	state         tcpConnState
 	sndPipeReader *io.PipeReader
 	sndPipeWriter *io.PipeWriter
@@ -94,7 +95,7 @@ func newTCPConn(pcb *C.struct_tcp_pcb, handler TCPConnHandler) (TCPConn, error) 
 		remoteAddr:    ParseTCPAddr(ipAddrNTOA(pcb.local_ip), uint16(pcb.local_port)),
 		connKeyArg:    connKeyArg,
 		connKey:       connKey,
-		canWrite:      sync.NewCond(&sync.Mutex{}),
+		wakeUp:        make(chan struct{}, 1),
 		state:         tcpNewConn,
 		sndPipeReader: pipeReader,
 		sndPipeWriter: pipeWriter,
@@ -236,6 +237,7 @@ func (conn *tcpConn) writeInternal(data []byte) (int, error) {
 	return 0, fmt.Errorf("tcp_write failed (%v)", int(err))
 }
 
+// writeCheck says whether the handler may still write. The caller holds lwipMutex, and keeps it until it has done with pcb.
 func (conn *tcpConn) writeCheck() error {
 	conn.Lock()
 	defer conn.Unlock()
@@ -262,18 +264,25 @@ func (conn *tcpConn) writeCheck() error {
 	}
 }
 
+// beforeWriteWait is nil in the library. A test puts an event into the gap of Write with it (N-3): lwipMutex is given up,
+// the wait has not begun.
+var beforeWriteWait func(*tcpConn)
+
 func (conn *tcpConn) Write(data []byte) (int, error) {
 	totalWritten := 0
 
-	conn.canWrite.L.Lock()
-	defer conn.canWrite.L.Unlock()
+	conn.writing.Lock()
+	defer conn.writing.Unlock()
 
 	for len(data) > 0 {
+		// PATCH (N-3): look at the state under lwipMutex, not before it. A reset, an abort or a close that came while Write
+		// waited for the lock has freed the pcb. The order lwipMutex, then conn.Mutex is that of CloseWrite and the callbacks;
+		// release runs under lwipMutex too, so the pcb stays ours until Unlock.
+		lwipMutex.Lock()
 		if err := conn.writeCheck(); err != nil {
+			lwipMutex.Unlock()
 			return totalWritten, err
 		}
-
-		lwipMutex.Lock()
 		toWrite := len(data)
 		if toWrite > int(conn.pcb.snd_buf) {
 			// Write at most the size of the LWIP buffer.
@@ -292,10 +301,23 @@ func (conn *tcpConn) Write(data []byte) (int, error) {
 		if len(data) == 0 {
 			break // Don't block if all the data has been written.
 		}
-		conn.canWrite.Wait()
+		// THE GAP (N-3): an acknowledgement can be handled between Unlock and here. The channel keeps its sign.
+		if beforeWriteWait != nil {
+			beforeWriteWait(conn)
+		}
+		<-conn.wakeUp
 	}
 
 	return totalWritten, nil
+}
+
+// sign tells a waiting Write to look again. It never blocks and takes no lock, so the lwIP callbacks, which run with
+// lwipMutex held, may call it. Change the state first, then call sign: Write reads the state after it has taken the sign.
+func (conn *tcpConn) sign() {
+	select {
+	case conn.wakeUp <- struct{}{}:
+	default: // a sign is waiting already; whoever takes it sees this change too
+	}
 }
 
 func (conn *tcpConn) CloseWrite() error {
@@ -330,6 +352,7 @@ func (conn *tcpConn) CloseWrite() error {
 	}
 
 	conn.state = tcpWriteClosed
+	conn.sign() // a waiting Write ends now, not with the next acknowledgement or poll
 	// FIXME Handle tcp_shutdown error.
 	C.tcp_shutdown(conn.pcb, 0, 1)
 	return nil
@@ -389,7 +412,7 @@ func (conn *tcpConn) checkState() error {
 	}
 
 	// Signal the writer to try writting.
-	conn.canWrite.Broadcast()
+	conn.sign()
 
 	return NewLWIPError(LWIP_ERR_OK)
 }
@@ -426,7 +449,7 @@ func (conn *tcpConn) setLocalClosed() error {
 	} else {
 		conn.state = tcpReceiveClosed
 	}
-	conn.canWrite.Broadcast()
+	conn.sign()
 	return nil
 }
 
@@ -506,7 +529,7 @@ func (conn *tcpConn) Err(err error) {
 
 	conn.release()
 	conn.state = tcpErrored
-	conn.canWrite.Broadcast()
+	conn.sign()
 }
 
 func (conn *tcpConn) LocalClosed() error {
@@ -528,6 +551,7 @@ func (conn *tcpConn) release() {
 	conn.sndPipeWriter.Close()
 	conn.sndPipeReader.Close()
 	conn.state = tcpClosed
+	conn.sign() // abort and close came this way without waking a waiting Write
 }
 
 func (conn *tcpConn) Poll() error {

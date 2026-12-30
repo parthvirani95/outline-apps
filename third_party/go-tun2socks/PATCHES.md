@@ -9,7 +9,7 @@ nothing any more, and the build silently uses the unpatched module.** The root `
 replace github.com/OutlineFoundation/go-tun2socks => ./third_party/go-tun2socks
 ```
 
-Every patched spot in the code is marked `PATCH (N-1)`. To upgrade, copy the new upstream version
+Every patched spot in the code is marked `PATCH (N-1)`, `(N-2)` or `(N-3)`. To upgrade, copy the new upstream version
 over this directory, re-apply the changes below, and run the tests listed at the end.
 
 ## Why: defect N-1
@@ -55,6 +55,20 @@ server (no write deadline, no keep-alive), reads no more from the app, and the n
 `lwipStack.Close` asked for the same lock, so Disconnect hung until the system gave the socket up. `Close` now closes the read side of every
 connection first, before it takes the lock (`PATCH (N-2)` in `core/lwip.go`). Test: `TestStackCloseWhileAnUploadIsStuck`.
 
+## Why: defect N-3
+
+Downloads stood still for up to 4 s, again and again. Two faults in `tcpConn.Write` (`core/tcp_conn.go`), proven on 31 December 2026.
+**Both are upstream: v1.16.11 and v1.17.0 have them, they do not come from this fork.**
+
+| Fault | What happened | Now |
+|---|---|---|
+| A lost wake-up | `Write` gave up `lwipMutex` and only then began to wait on a condition variable. An acknowledgement handled in between woke nobody. When it was the last one, `Write` stood until the poll of lwIP (3.5 to 4 s); when the connection ended in between, for good | A channel of one place keeps the sign (`sign`), and every change of the state gives one. The condition variable is gone; a plain mutex keeps a second `Write` out |
+| Use after free | `Write` looked at the state before it took `lwipMutex`. A reset meanwhile frees the pcb, and `Write` went on with it | It looks under `lwipMutex` and keeps the lock until it has done with the pcb |
+
+Measured with 10 MB through the whole app path (160 ms delay, a slow TUN of 150 µs a packet, five runs): 2.2 Mbit/s with 14 pauses before,
+57 Mbit/s with none after. A test reaches the gap with `beforeWriteWait`, a package variable that is nil in the library: keep it when you
+merge upstream, or the proof is gone. Tests: `core/lost_wakeup_test.go`, `TestWriteLooksAtTheStateUnderTheLock`.
+
 ## Changes
 
 1. `core/lwip.go`
@@ -74,8 +88,11 @@ connection first, before it takes the lock (`PATCH (N-2)` in `core/lwip.go`). Te
 4. `core/handler.go`, `core/output.go`: `RegisterTCPConnHandler`, `RegisterUDPConnHandler` and
    `RegisterOutputFn` take `lwipMutex`. lwIP callbacks read these values while holding
    `lwipMutex`, and the outline-sdk registers new ones on every device restart.
-5. `core/tcp_conn.go`: `go vet` only, two unreachable `return nil` lines are removed. (`core/errors.go` is repaired officially.)
-6. `core/restart_test.go`: new regression tests, listed below.
+5. `core/tcp_conn.go`: N-3: `writing` and `wakeUp` in place of `canWrite`, `Write` checks the state under `lwipMutex`, `sign` behind every
+   change of the state (`checkState`, `CloseWrite`, `setLocalClosed`, `Err`, `release`). And `go vet`: two unreachable `return nil` lines are
+   removed. (`core/errors.go` is repaired officially.)
+6. `core/restart_test.go`, `core/close_blocked_test.go`, `core/lost_wakeup_test.go` and one test in `core/tcp_conn_test.go`: new
+   regression tests, listed below.
 
 ## Deadlock audit (lwipMutex is not re-entrant)
 
@@ -106,6 +123,8 @@ These paths run while `lwipMutex` is held. None of them can reach `WriteFrom`, `
 
 Lock order is always `lwipMutex` → `udpConn.Mutex` (`WriteFrom`, `Close`, `udpRecvFn`). No path
 takes `udpConn.Mutex` and then `lwipMutex`. `tcpConn.Abort` takes `lwipMutex`, so `close` uses the official `abortLocked`.
+`tcpConn.Write` takes `tcpConn.writing`, then `lwipMutex`, then `tcpConn.Mutex` (N-3). It gives `lwipMutex` up before it waits and keeps
+`writing`; no callback asks for `writing`, and `sign` takes no lock and never blocks.
 
 Read again for v1.17.0 and outline-sdk v0.1.1 on 24 December 2026: `device.go`, `tcp.go` and `udp_relay.go` of `lwip2transport` differ from
 v0.1.0-rc1 only in the import path; `packetrelay` lost `SetWriteIdleTimeout` (nobody here calls it). `tcpConn.Receive` writes
@@ -130,3 +149,6 @@ go test -race -count=1 -v github.com/OutlineFoundation/go-tun2socks/core
   send replies on live and stale connections.
 - `TestUDPWriteFromLiveStack` checks that a reply on a live connection still reaches the output
   function, and that `WriteFrom` fails after `Close`.
+- `TestWriteKeepsAWakeUpThatComesBeforeItWaits`, `TestWriteEndsWhenTheConnectionEndsBeforeItWaits` and
+  `TestTwoWritesEndWithTheConnection` put the event exactly into the gap of `Write` (N-3), so they need no luck.
+- `TestWriteLooksAtTheStateUnderTheLock` ends the connection while `Write` waits for `lwipMutex` (N-3).

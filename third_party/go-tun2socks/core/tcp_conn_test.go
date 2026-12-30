@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/binary"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -418,5 +419,33 @@ func TestStackCloseWithMixedConns(t *testing.T) {
 	for _, p := range []*tcpPeer{live, reset, aborted} {
 		assertReleased(t, p.conn, "after stack Close")
 		p.conn.Abort()
+	}
+}
+
+// TestWriteLooksAtTheStateUnderTheLock: PATCH (N-3). Write looked at the state first and then waited for lwipMutex. Whoever
+// held the lock could end the connection meanwhile, and Write went on with a pcb that lwIP had freed. The test ends only
+// the state and lets the pcb live, so without the patch it is red by what Write returns, and touches no freed memory.
+func TestWriteLooksAtTheStateUnderTheLock(t *testing.T) {
+	p := setupTCP(t).connect()
+
+	lwipMutex.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.conn.Write([]byte("too late"))
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // Write now stands at lwipMutex
+	p.conn.Lock()
+	p.conn.state = tcpWriteClosed
+	p.conn.Unlock()
+	lwipMutex.Unlock()
+
+	select {
+	case err := <-done:
+		if err != io.ErrClosedPipe {
+			t.Fatalf("Write returned %v after the connection had ended; want io.ErrClosedPipe", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Write did not end")
 	}
 }
