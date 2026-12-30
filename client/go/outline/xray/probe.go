@@ -50,11 +50,12 @@ var probeMessages = map[string]string{
 // How long the first address is asked alone.
 const secondProbeAfter = time.Second
 
-// The tunnel's own DNS hosts, so nobody new hears from the app. Two, because a server that has lost
-// only one of them must not end a healthy VPN. Both have a certificate for the address itself.
+// Cloudflare and Google: the tunnel's own DNS hosts, which the app's privacy policy names, so nobody new
+// hears from the app. Two, because a server that has lost only one of them must not end a healthy VPN.
+// Both have a certificate for the address itself.
 var probeTargets = [2]xnet.Destination{
 	xnet.TCPDestination(xnet.ParseAddress("1.1.1.1"), 443),
-	xnet.TCPDestination(xnet.ParseAddress("9.9.9.9"), 443),
+	xnet.TCPDestination(xnet.ParseAddress("8.8.8.8"), 443),
 }
 
 // ProbeResult is the answer of ProbeRunning. Kind is empty when a server answered, else timeout, tls,
@@ -67,7 +68,7 @@ type ProbeResult struct {
 
 // ProbeRunning opens a TCP connection to 1.1.1.1:443 through the running core's own routing (not through
 // the tunnel), finishes a TLS handshake and closes it. After 1 s without an answer, or at once when it
-// failed, it asks 9.9.9.9:443 beside it: the first good handshake wins. When none is good within
+// failed, it asks 8.8.8.8:443 beside it: the first good handshake wins. When none is good within
 // timeoutMs, Kind is that of the first address. A certificate that is only outside its dates is good too:
 // then the date of the phone is wrong.
 //

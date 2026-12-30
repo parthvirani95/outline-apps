@@ -246,19 +246,19 @@ func TestProbeWhenTheCoreStoppedByItself(t *testing.T) {
 // nothing can leave this computer. It also shows that a probe follows the routing.
 func TestProbeRunningAsksTheTwoDNSHosts(t *testing.T) {
 	cert, roots := certificate(t)
-	one, nine := good(t, cert), good(t, cert)
+	one, eight := good(t, cert), good(t, cert)
 	config := fmt.Sprintf(`{
 		"log": {"access": "none", "error": "none", "loglevel": "none"},
 		"outbounds": [
 			{"tag": "block", "protocol": "blackhole"},
 			{"tag": "one", "protocol": "freedom", "settings": {"redirect": "127.0.0.1:%d"}},
-			{"tag": "nine", "protocol": "freedom", "settings": {"redirect": "127.0.0.1:%d"}}
+			{"tag": "eight", "protocol": "freedom", "settings": {"redirect": "127.0.0.1:%d"}}
 		],
 		"routing": {"rules": [
 			{"type": "field", "ip": ["1.1.1.1/32"], "port": "443", "outboundTag": "one"},
-			{"type": "field", "ip": ["9.9.9.9/32"], "port": "443", "outboundTag": "nine"}
+			{"type": "field", "ip": ["8.8.8.8/32"], "port": "443", "outboundTag": "eight"}
 		]}
-	}`, one.Port, nine.Port)
+	}`, one.Port, eight.Port)
 	mu.Lock()
 	err := startCore(config)
 	mu.Unlock()
@@ -271,14 +271,14 @@ func TestProbeRunningAsksTheTwoDNSHosts(t *testing.T) {
 	if r := ProbeRunning(5000); r.Kind != "tls" {
 		t.Fatalf("Kind = %q, want tls", r.Kind)
 	}
-	if one.calls.Load() != 1 || nine.calls.Load() != 1 {
-		t.Fatalf("connections: %d and %d, want 1 and 1", one.calls.Load(), nine.calls.Load())
+	if one.calls.Load() != 1 || eight.calls.Load() != 1 {
+		t.Fatalf("connections: %d and %d, want 1 and 1", one.calls.Load(), eight.calls.Load())
 	}
 	if r := probeRunning(5000, probeTargets, roots); r.Kind != "" {
 		t.Fatalf("Kind = %q with the right root", r.Kind)
 	}
 	// The same good server, by an address that the routing blocks.
-	if r := probeRunning(5000, pair(one, nine), roots); r.Kind != "unreachable" {
+	if r := probeRunning(5000, pair(one, eight), roots); r.Kind != "unreachable" {
 		t.Fatalf("Kind = %q for a blocked target", r.Kind)
 	}
 }
