@@ -44,9 +44,58 @@ type RemoteDevice struct {
 	tcpErr       error
 	// cancelCheck ends a running health check, so that Close also frees who waits in GetHealthStatus.
 	cancelCheck context.CancelFunc
+
+	// stackNumber says which lwIP stack of this process is the one of this device, see stackCount.
+	stackNumber uint64
 }
 
-func ConnectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr packetrelay.PacketRelay) (_ *RemoteDevice, err error) {
+// stackMu lets one at a time configure the lwIP stack or close it.
+//
+// The stack and its connections belong to the process, not to a device, and the SDK locks only ConfigureDeviceWithRelay.
+// So a late Close of an old device beside the start of the next one could cut the connections of the new stack, or
+// close the channel of the old one twice, which is a panic.
+//
+// Held for: a whole configure (which closes a device that is still open) or the Close of a lwIP device. Nothing in there
+// dials, waits for a server or calls Java or Swift: the health check, the TUN, the relay goroutines and the client
+// session stay outside. Whoever holds it can wait for one thing only, the lwipMutex of go-tun2socks. The order is stackMu,
+// then the instMu of the SDK, then lwipMutex. No lwIP callback asks for stackMu, and neither does the code that they call
+// (the protector of the app is among it, for the socket of a name lookup: it must never connect or close a device).
+//
+// It needs no time limit: a Close that hangs, hangs at lwipMutex, and the next configure needs that same lock to build
+// its stack. So stackMu makes no start wait that would not wait anyway, and a limit would only let the two meet again.
+// That a dead server cannot hold lwipMutex against a Close is N-2 in third_party/go-tun2socks/PATCHES.md.
+var stackMu sync.Mutex
+
+// stackCount is how many lwIP stacks this process has configured. Guarded by stackMu.
+var stackCount uint64
+
+// configureDevice is only changed by tests.
+var configureDevice = lwip2transport.ConfigureDeviceWithRelay
+
+// errNotTheLast: another device has been connected since the one that should be restarted.
+var errNotTheLast = errors.New("another remote device has been connected meanwhile")
+
+// ConnectRemoteDevice connects a new device. It takes the place of any other one: a device that is still open is closed.
+//
+// So the last configure wins, and that need not be the newest start: a cancelled start that is held up just before this
+// call still closes the device of a newer one. Nothing in here can tell the two apart, so the caller must not let a
+// cancelled start get this far. For a restart, which knows its old device, there is [RestartRemoteDevice].
+func ConnectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr packetrelay.PacketRelay) (*RemoteDevice, error) {
+	return connectRemoteDevice(ctx, sd, pr, nil)
+}
+
+// RestartRemoteDevice is [ConnectRemoteDevice] for who builds a device again in place of old, closed or not. It takes only
+// the place of old: when another device has been connected since, it leaves that one alone and returns OperationCanceled.
+// Without this a restart that comes late closes the device of a newer start, which then carries nothing.
+func RestartRemoteDevice(ctx context.Context, old *RemoteDevice, sd transport.StreamDialer, pr packetrelay.PacketRelay) (*RemoteDevice, error) {
+	if old == nil {
+		return nil, errors.New("the old device must be provided")
+	}
+	return connectRemoteDevice(ctx, sd, pr, old)
+}
+
+// connectRemoteDevice connects a new device; when old is not nil, only if old is the last one.
+func connectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr packetrelay.PacketRelay, old *RemoteDevice) (_ *RemoteDevice, err error) {
 	if sd == nil {
 		return nil, errors.New("StreamDialer must be provided")
 	}
@@ -69,14 +118,30 @@ func ConnectRemoteDevice(ctx context.Context, sd transport.StreamDialer, pr pack
 		defer cancelCheck()
 		dev.checkTCPHealthAndUpdate(checkCtx)
 	})
-	ipDev, err := lwip2transport.ConfigureDeviceWithRelay(dev.sd, dev.pr)
-	if err != nil {
+	if err := dev.configureStack(old); errors.Is(err, errNotTheLast) {
+		return nil, errCancelled(err)
+	} else if err != nil {
 		return nil, errSetupHandler("remote device failed to configure network stack", err)
 	}
-	dev.ReadWriteCloser = &onceCloseDevice{IPDevice: ipDev}
 	slog.Debug("remote device lwIP network stack configured")
 
 	return dev, nil
+}
+
+func (dev *RemoteDevice) configureStack(old *RemoteDevice) error {
+	stackMu.Lock()
+	defer stackMu.Unlock()
+	if old != nil && old.stackNumber != stackCount {
+		return errNotTheLast
+	}
+	ipDev, err := configureDevice(dev.sd, dev.pr)
+	if err != nil {
+		return err
+	}
+	stackCount++
+	dev.stackNumber = stackCount
+	dev.ReadWriteCloser = &onceCloseDevice{IPDevice: ipDev}
+	return nil
 }
 
 // Close closes the connection to the Outline server.
@@ -146,6 +211,8 @@ func errSetupHandler(msg string, cause error) error {
 // the channel panics and the lwIP stack is closed twice, which frees the UDP
 // listener pcb twice (defect N-1). Concurrent callers of Close block until the
 // first call has finished and all get its result.
+//
+// The SDK also closes a device by itself when the next one is configured, past this wrapper. stackMu keeps the two apart.
 type onceCloseDevice struct {
 	network.IPDevice
 
@@ -155,6 +222,8 @@ type onceCloseDevice struct {
 
 func (d *onceCloseDevice) Close() error {
 	d.closeOnce.Do(func() {
+		stackMu.Lock()
+		defer stackMu.Unlock()
 		d.closeErr = d.IPDevice.Close()
 	})
 	return d.closeErr

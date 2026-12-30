@@ -131,6 +131,10 @@ v0.1.0-rc1 only in the import path; `packetrelay` lost `SetWriteIdleTimeout` (no
 into a pipe under `lwipMutex`, so a handler that does not read holds the lock; the official code has always worked this way. `Close` no longer
 waits for it (N-2, below). While the stack is open one stuck upload still stops all traffic of the stack: not repaired here.
 
+When the version of outline-sdk changes, also compare `sdkModel` in `client/go/outline/vpn/device_lock_test.go` with
+`lwip2transport/device.go`: the model copies by hand in which order the SDK (v0.1.1) configures and closes its device, and no test
+notices when that changes. Then look whether `stackMu` in `client/go/outline/vpn/device.go` is still needed and still enough.
+
 Rule for future callers: never call `UDPConn.WriteFrom` (or any locking function in this package)
 from a `UDPConnHandler`/`TCPConnHandler` callback or from the output function. Those run under
 `lwipMutex`.

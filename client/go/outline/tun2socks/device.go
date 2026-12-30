@@ -22,6 +22,9 @@ import (
 	"sync"
 	"time"
 
+	"golang.getoutline.org/sdk/network/packetrelay"
+	"golang.getoutline.org/sdk/transport"
+
 	"localhost/client/go/outline"
 	"localhost/client/go/outline/internal/redact"
 	perrs "localhost/client/go/outline/platerrors"
@@ -61,7 +64,35 @@ type ConnectRemoteDeviceResult struct {
 	Error  *perrs.PlatformError
 }
 
-func ConnectRemoteDevice(client *outline.Client) (res *ConnectRemoteDeviceResult) {
+// ConnectRemoteDevice connects a new device. It takes the place of any other one: a device that is still open is closed.
+// The last call wins, also when it belongs to an older start: do not let a cancelled start get this far.
+func ConnectRemoteDevice(client *outline.Client) *ConnectRemoteDeviceResult {
+	return connectRemoteDevice(client, vpn.ConnectRemoteDevice)
+}
+
+// RestartRemoteDevice closes old, unless that is done already, and connects a new device in its place. When another device
+// has been connected since old, it leaves that one alone and returns OperationCanceled: with ConnectRemoteDevice a restart
+// that comes late would close the device of a newer start.
+func RestartRemoteDevice(old *RemoteDevice, client *outline.Client) *ConnectRemoteDeviceResult {
+	if old == nil || old.rd == nil {
+		return &ConnectRemoteDeviceResult{Error: &perrs.PlatformError{
+			Code:    perrs.InternalError,
+			Message: "the old remote device must be provided",
+		}}
+	}
+	if err := old.Close(); err != nil {
+		slog.Debug("closing the old remote device before the restart", "err", redact.Err(err))
+	}
+	return connectRemoteDevice(client, func(
+		ctx context.Context, sd transport.StreamDialer, pr packetrelay.PacketRelay,
+	) (*vpn.RemoteDevice, error) {
+		return vpn.RestartRemoteDevice(ctx, old.rd, sd, pr)
+	})
+}
+
+type connectFunc = func(context.Context, transport.StreamDialer, packetrelay.PacketRelay) (*vpn.RemoteDevice, error)
+
+func connectRemoteDevice(client *outline.Client, connect connectFunc) (res *ConnectRemoteDeviceResult) {
 	if err := client.StartSession(); err != nil {
 		return &ConnectRemoteDeviceResult{Error: &perrs.PlatformError{
 			Code:    perrs.SetupTrafficHandlerFailed,
@@ -76,7 +107,7 @@ func ConnectRemoteDevice(client *outline.Client) (res *ConnectRemoteDeviceResult
 			}
 		}
 	}()
-	rd, err := vpn.ConnectRemoteDevice(context.Background(), client, client)
+	rd, err := connect(context.Background(), client, client)
 	if err != nil {
 		return &ConnectRemoteDeviceResult{Error: perrs.ToPlatformError(err)}
 	}
